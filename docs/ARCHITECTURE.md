@@ -59,34 +59,124 @@ Konfigurasi lewat environment — lihat `.env.example` di root.
 
 ## Skema database
 
-Sumber kebenaran: `loginrek-backend/internal/domain/models.go` (AutoMigrate). Perbarui
+Sumber kebenaran: `loginrek-backend/internal/domain/models.go` dan `loginrek-backend/internal/domain/tenant.go` (AutoMigrate). Perbarui
 bagian ini di PR yang sama dengan perubahan model.
 
 ```mermaid
 erDiagram
   users ||--o{ attendances : "user_id (cascade)"
   users ||--o{ access_tokens : "tokenable_id"
+  users ||--o{ user_identities : "user_id"
+  users ||--o{ company_members : "user_id"
+  users ||--o{ audit_logs : "actor_user_id"
+  plans ||--o{ companies : "plan_id"
+  companies ||--o{ company_members : "company_id"
+  companies ||--o{ attendances : "company_id"
 
   users {
     uint id PK
     string full_name
     string email UK
     string password "bcrypt, tidak pernah dikirim ke klien"
-    string role "jabatan (teks bebas), bukan hak akses"
+    string role "jabatan v1 (teks bebas), bukan hak akses"
     string department
     string employee_type "default Karyawan"
-    bool is_admin "true = HR (boleh dashboard); false = hanya mobile"
+    bool is_admin "kompatibilitas v1"
+    string platform_role "none | operator | super_admin"
+    bool is_primary_super_admin
+    timestamp email_verified_at
+    bool must_change_password
+    uint managed_by_company_id "opsional, akun @[slug].sapakerja.com"
     string phone
     text avatar_url
-    timestamp created_at
-    timestamp updated_at
+    timestamp deleted_at
+  }
+  user_identities {
+    uint id PK
+    uint user_id FK
+    string provider "google | apple"
+    string provider_sub UK
+    string provider_email
+    bool is_signup_provider
+  }
+  verification_codes {
+    uint id PK
+    string email
+    uint user_id FK
+    string purpose "register_verify | login_code | password_reset | email_change"
+    string code_hash
+    string new_email
+    int attempts
+    timestamp expires_at
+    timestamp used_at
+  }
+  plans {
+    uint id PK
+    string code UK "umkm | startup"
+    string name
+    int64 price_per_employee
+    int free_quota "default 5"
+    string modules_csv
+    bool is_active
+  }
+  companies {
+    uint id PK
+    string name
+    string slug UK "permanen & unik selamanya"
+    text address
+    float latitude
+    float longitude
+    int radius_meters "default 200"
+    string timezone "default Asia/Jakarta"
+    string npwp
+    text logo_url
+    bool follow_national_holidays
+    int late_tolerance_minutes "default 15"
+    bool auto_checkout_enabled
+    uint plan_id FK
+    uint owner_id FK
+    timestamp deleted_at
+  }
+  company_members {
+    uint id PK
+    uint company_id FK
+    uint user_id FK
+    string role "owner | admin | employee"
+    string job_title
+    string department
+    string employee_type
+    timestamp joined_at
+    timestamp left_at
+    bool is_locked "terkunci bila tagihan lewat jatuh tempo"
+  }
+  company_invitations {
+    uint id PK
+    uint company_id FK
+    uint invited_by_user_id FK
+    string type "email | link"
+    string email
+    string token UK
+    string role
+    timestamp expires_at "1 hari untuk link, 7 hari untuk email"
+    timestamp accepted_at
+    timestamp declined_at
+  }
+  in_app_notifications {
+    uint id PK
+    uint user_id FK
+    uint company_id FK
+    string type
+    string title
+    text body
+    timestamp read_at
   }
   attendances {
     uint id PK
+    uint company_id FK "opsional (v1), wajib pada alur v2"
     uint user_id FK
     string date "YYYY-MM-DD, index"
     string clock_in_time "mis. 08.00 WIB"
-    string status "Tepat Waktu | Terlambat"
+    string status "Tepat Waktu | Terlambat | status izin"
     bool is_late
     text photo_path
     float latitude
@@ -94,6 +184,110 @@ erDiagram
     int distance_meters
     string office_name
     bool is_offline_sync
+    string clock_out_time "opsional"
+    string clock_out_status "Tepat Waktu | Otomatis | Tidak absen pulang"
+    text clock_out_photo_path
+    bool is_auto_checkout
+  }
+  national_holidays {
+    uint id PK
+    string date UK "YYYY-MM-DD"
+    string name
+    bool is_cuti_bersama
+    string source "api | manual"
+  }
+  company_schedule_rules {
+    uint id PK
+    uint company_id FK
+    string start_date "YYYY-MM-DD"
+    string end_date "nullable = seterusnya"
+    string clock_in "HH:MM"
+    string clock_out "HH:MM (boleh < clock_in)"
+    string work_days_csv "0..6"
+    bool follow_national_holidays
+  }
+  company_schedule_overrides {
+    uint id PK
+    uint company_id FK
+    string date "YYYY-MM-DD"
+    bool is_workday
+    string clock_in
+    string clock_out
+    string note
+  }
+  leave_requests {
+    uint id PK
+    uint company_id FK
+    uint user_id FK
+    string type "cuti | tidak_hadir | terlambat | sakit | lainnya"
+    string start_date
+    string end_date
+    text description
+    text photo_path "wajib"
+    string status "pending | approved | rejected"
+  }
+  payroll_templates {
+    uint id PK
+    uint company_id FK
+    string name
+    text items_json
+  }
+  payslips {
+    uint id PK
+    uint company_id FK
+    uint user_id FK
+    string period "YYYY-MM"
+    int64 total_earnings
+    int64 total_deductions
+    int64 net_salary
+  }
+  payslip_items {
+    uint id PK
+    uint payslip_id FK
+    string kind "earning | deduction"
+    string calc_type "fixed | percentage"
+    string name
+    float percentage
+    int64 amount
+  }
+  company_plan_histories {
+    uint id PK
+    uint company_id FK
+    uint plan_id FK
+    string effective_date "YYYY-MM-DD"
+    uint changed_by_user_id
+  }
+  invoices {
+    uint id PK
+    string invoice_number UK
+    string type "corporate | personal"
+    uint company_id FK
+    uint owner_user_id FK
+    string period_start
+    string period_end
+    float subtotal_decimal
+    float rounding_fee
+    int64 total_amount
+    string status "paid | unpaid | overdue | void"
+    timestamp due_date
+    string xendit_invoice_id
+    text xendit_checkout_url
+    string xendit_qr_id
+    text xendit_qr_string
+    timestamp xendit_qr_expires_at
+    timestamp paid_at
+  }
+  invoice_line_items {
+    uint id PK
+    uint invoice_id FK
+    uint user_id
+    string member_name
+    string plan_code
+    int days
+    float daily_rate
+    float charged_subtotal
+    bool is_free_quota
+    bool is_locked_period
   }
   access_tokens {
     uint id PK
@@ -102,11 +296,23 @@ erDiagram
     string name
     string token_hash UK
     timestamp expires_at
+    timestamp revoked_at "pencabutan sesi logout/reset password"
+  }
+  audit_logs {
+    uint id PK
+    uint actor_user_id FK
+    uint company_id FK
+    string scope "platform | company"
+    string action
+    string target_type
+    string target_id
+    text metadata_json
+    string ip_address
   }
 ```
 
 Catatan: belum ada unique constraint `(user_id, date)` — duplikat dicegah di handler.
-Tabel `access_tokens` ada di model tetapi autentikasi memakai JWT stateless.
+Tabel `access_tokens` dipakai untuk melacak sesi JWT (`sid`) agar logout dan reset kata sandi dapat mencabut sesi aktif.
 
 ## Mobile
 

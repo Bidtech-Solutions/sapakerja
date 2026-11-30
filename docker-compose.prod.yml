@@ -45,6 +45,9 @@ services:
         NEXT_PUBLIC_GA_ID: ${NEXT_PUBLIC_GA_ID:-}
         NEXT_PUBLIC_GTM_ID: ${NEXT_PUBLIC_GTM_ID:-}
         NEXT_PUBLIC_GSC_VERIFICATION: ${NEXT_PUBLIC_GSC_VERIFICATION:-}
+        NEXT_PUBLIC_GOOGLE_CLIENT_ID: ${NEXT_PUBLIC_GOOGLE_CLIENT_ID:-${EXPO_PUBLIC_GOOGLE_WEB_CLIENT_ID:-}}
+        NEXT_PUBLIC_APPLE_CLIENT_ID: ${NEXT_PUBLIC_APPLE_CLIENT_ID:-}
+        NEXT_PUBLIC_APPLE_REDIRECT_URI: ${NEXT_PUBLIC_APPLE_REDIRECT_URI:-}
     restart: unless-stopped
     logging: *logging
     networks: [ traefik ]
@@ -88,6 +91,7 @@ services:
       DB_SSLMODE: disable
       JWT_SECRET: ${JWT_SECRET:?isi JWT_SECRET di .env}
       CORS_ORIGINS: https://${DASHBOARD_DOMAIN:?isi DASHBOARD_DOMAIN di .env},https://${DASHBOARD_DOMAIN_LEGACY:-${DASHBOARD_DOMAIN}}
+      APP_WEB_URL: https://${DASHBOARD_DOMAIN:?isi DASHBOARD_DOMAIN di .env}
       # Akun HR/admin pertama (dibuat sekali saat tabel users kosong); karyawan uji tidak dibuat di production
       SEED_ADMIN_EMAIL: ${SEED_ADMIN_EMAIL:?isi SEED_ADMIN_EMAIL di .env}
       SEED_ADMIN_PASSWORD: ${SEED_ADMIN_PASSWORD:?isi SEED_ADMIN_PASSWORD di .env}
@@ -101,6 +105,16 @@ services:
       IMAGE_MAX_HEIGHT: ${IMAGE_MAX_HEIGHT:-720}
       IMAGE_WEBP_QUALITY: ${IMAGE_WEBP_QUALITY:-80}
       UPDATES_DIR: /data/updates       # OTA expo-updates: disajikan di /updates/* (isi dari volume ./updates di bawah)
+      SMTP_HOST: ${SMTP_HOST:-${MAIL_HOST:-}}
+      SMTP_PORT: ${SMTP_PORT:-${MAIL_PORT:-587}}
+      SMTP_USER: ${SMTP_USER:-${MAIL_USERNAME:-}}
+      SMTP_PASSWORD: ${SMTP_PASSWORD:-${MAIL_PASSWORD:-}}
+      SMTP_FROM: ${SMTP_FROM:-${MAIL_FROM_ADDRESS:-no-reply@sapakerja.com}}
+      SMTP_FROM_NAME: ${SMTP_FROM_NAME:-${MAIL_FROM_NAME:-SapaKerja}}
+      GOOGLE_CLIENT_IDS: ${GOOGLE_CLIENT_IDS:-}
+      APPLE_CLIENT_IDS: ${APPLE_CLIENT_IDS:-id.co.bidtech.loginrek}
+      XENDIT_SECRET_KEY: ${XENDIT_SECRET_KEY:-}
+      XENDIT_CALLBACK_TOKEN: ${XENDIT_CALLBACK_TOKEN:-}
     volumes:
       - uploads_data:/app/public/uploads   # = WORKDIR /app + public/uploads di Dockerfile (fallback foto & aset)
       # Berkas OTA ditulis job publish-ota ke $DEPLOY_PATH/updates (di samping compose ini); read-only di container.

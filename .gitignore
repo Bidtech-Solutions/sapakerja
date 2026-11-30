@@ -47,6 +47,8 @@ tmp/
 **/public/uploads/avatars/*
 !**/public/uploads/avatars/.gitkeep
 !**/public/uploads/avatars/default_avatar.png
+**/public/uploads/logos/*
+!**/public/uploads/logos/.gitkeep
 
 # --- Mobile & Native Builds (Expo / React Native) ---
 .expo/
