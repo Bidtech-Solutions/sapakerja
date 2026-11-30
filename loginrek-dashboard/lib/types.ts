@@ -18,12 +18,135 @@ export type PrivacySection = { id?: string; title: string; blocks: Block[] };
 
 /* ---------------------------------------------------------------- dashboard HR (bentuk respons mengikuti docs/API.md) */
 
-/** Profil admin yang ditampilkan di sidebar & pengaturan. */
+export type PlatformRole = 'none' | 'operator' | 'super_admin';
+export type CompanyRole = 'owner' | 'admin' | 'employee';
+export type ActiveMode = 'manage' | 'developer' | null;
+
+/** Profil akun yang ditampilkan di sidebar & pengaturan. */
 export interface AdminData {
+  id?: number;
   name: string;
   role: string;
   email: string;
   avatar: string;
+  isAdmin?: boolean;
+  platformRole?: PlatformRole;
+  isPrimarySuperAdmin?: boolean;
+  mustChangePassword?: boolean;
+}
+
+export interface PlanInfo {
+  id: number;
+  code: string;
+  name: string;
+  pricePerEmployee: number;
+  freeQuota: number;
+  modules: string[];
+}
+
+export interface CompanyMembership {
+  memberId: number;
+  companyId: number;
+  companyName: string;
+  companySlug: string;
+  companyLogoUrl?: string | null;
+  role: CompanyRole;
+  isLocked: boolean;
+  planCode: string;
+  planName: string;
+  modules: string[];
+}
+
+export interface CompanyProfile {
+  id: number;
+  name: string;
+  slug: string;
+  address: string;
+  latitude?: number | null;
+  longitude?: number | null;
+  radiusMeters: number;
+  timezone: string;
+  npwp?: string | null;
+  logoUrl?: string | null;
+  followNationalHolidays: boolean;
+  lateToleranceMinutes: number;
+  autoCheckoutEnabled: boolean;
+  planId: number;
+  ownerId: number;
+  plan?: { id: number; code: string; name: string; pricePerEmployee: number; freeQuota: number };
+}
+
+export interface CompanyMemberItem {
+  id: number;
+  companyId: number;
+  userId: number;
+  fullName: string;
+  email: string;
+  role: CompanyRole;
+  jobTitle?: string | null;
+  department?: string | null;
+  employeeType: string;
+  isLocked: boolean;
+  joinedAt: string;
+}
+
+export interface CompanyInvitation {
+  id: number;
+  companyId: number;
+  type: 'email' | 'link';
+  email?: string;
+  token: string;
+  inviteUrl?: string;
+  role: string;
+  expiresAt: string;
+  acceptedAt?: string | null;
+  declinedAt?: string | null;
+  createdAt: string;
+}
+
+export interface IncomingInvitation {
+  id: number;
+  companyId: number;
+  companyName: string;
+  companySlug: string;
+  companyLogoUrl?: string | null;
+  token: string;
+  inviteUrl: string;
+  role: string;
+  expiresAt: string;
+  createdAt: string;
+  isBillingLocked: boolean;
+}
+
+export interface LinkedIdentity {
+  id: number;
+  provider: 'google' | 'apple';
+  providerEmail: string;
+  isSignupProvider: boolean;
+}
+
+export interface InAppNotification {
+  id: number;
+  companyId?: number | null;
+  companyName?: string;
+  type: string;
+  title: string;
+  body: string;
+  readAt?: string | null;
+  createdAt: string;
+}
+
+export interface AuditLogItem {
+  id: number;
+  actorUserId: number;
+  companyId?: number | null;
+  scope: 'platform' | 'company';
+  action: string;
+  targetType: string;
+  targetId: string;
+  metadataJson?: string;
+  ipAddress?: string;
+  createdAt: string;
 }
 
 /** Karyawan dari GET /employees (sudah dipetakan oleh AdminProvider). */
@@ -105,8 +228,19 @@ export interface EmployeesView {
 export interface AdminContextValue {
   isAuthenticated: boolean;
   authChecked: boolean;
+  /** true setelah GET /auth/context selesai memuat profil & keanggotaan perusahaan terbaru. */
+  contextLoaded: boolean;
   adminData: AdminData;
   setAdminData: React.Dispatch<React.SetStateAction<AdminData>>;
+  memberships: CompanyMembership[];
+  activeMode: ActiveMode;
+  setActiveMode: (mode: ActiveMode) => void;
+  activeCompanyId: number | null;
+  setActiveCompanyId: (id: number | null) => void;
+  activeMembership: CompanyMembership | null;
+  notifications: InAppNotification[];
+  incomingInvitations: IncomingInvitation[];
+  refreshContext: () => Promise<void>;
   attendanceData: AttendanceRecord[];
   employeesData: Employee[];
   updateEmployees: (updatedOrFn: Employee[] | ((prev: Employee[]) => Employee[])) => void;

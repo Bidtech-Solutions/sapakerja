@@ -2,7 +2,18 @@
 
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { API_ORIGIN, apiFetch, clearSession, AUTH_EXPIRED_EVENT } from '@/lib/api';
-import type { AdminContextValue, AdminData, AttendanceRecord, AttendanceView, Employee, EmployeesView } from '@/lib/types';
+import type {
+  ActiveMode,
+  AdminContextValue,
+  AdminData,
+  AttendanceRecord,
+  AttendanceView,
+  CompanyMembership,
+  Employee,
+  EmployeesView,
+  InAppNotification,
+  IncomingInvitation,
+} from '@/lib/types';
 
 const AdminContext = createContext<AdminContextValue | null>(null);
 
@@ -97,6 +108,9 @@ function absoluteMedia(raw: string | null | undefined, { uploadsOnly = true }: {
   return raw;
 }
 
+const SESSION_MODE_KEY = 'sapakerja.tab.mode';
+const SESSION_COMPANY_KEY = 'sapakerja.tab.companyId';
+
 function loadAdminData(): AdminData {
   try {
     const user = localStorage.getItem('admin_user');
@@ -105,10 +119,21 @@ function loadAdminData(): AdminData {
       const rawAvatar = u.avatarUrl || u.avatar || '';
       return {
         ...initialAdminData,
+        id: u.id,
         name: u.fullName || u.name || initialAdminData.name,
         email: u.email || initialAdminData.email,
-        role: u.role || initialAdminData.role,
+        role:
+          u.role ||
+          (u.platformRole === 'super_admin'
+            ? 'Super Admin'
+            : u.platformRole === 'operator'
+              ? 'Operator'
+              : initialAdminData.role),
         avatar: absoluteMedia(rawAvatar, { uploadsOnly: false }),
+        isAdmin: Boolean(u.isAdmin),
+        platformRole: u.platformRole || 'none',
+        isPrimarySuperAdmin: Boolean(u.isPrimarySuperAdmin),
+        mustChangePassword: Boolean(u.mustChangePassword),
       };
     }
     const saved = localStorage.getItem('admin_profile');
@@ -137,10 +162,33 @@ export default function AdminProvider({ children }: { children: React.ReactNode 
   // Sesi baru dianggap sah setelah token diverifikasi ke server (GET /auth/me) dan akunnya HR/admin.
   const [isAuthenticated, setIsAuthenticated] = useState(false);
   const [authChecked, setAuthChecked] = useState(false);
+  const [contextLoaded, setContextLoaded] = useState(false);
   // Data pertama dari backend sudah dicoba diambil (berhasil atau gagal). Halaman detail/ubah menunggu ini sebelum mengalihkan
   // "data tidak ditemukan", karena cache localStorage baru dibaca setelah mount (aman untuk hydration).
   const [dataReady, setDataReady] = useState(false);
   const [adminData, setAdminData] = useState<AdminData>(initialAdminData);
+  const [memberships, setMemberships] = useState<CompanyMembership[]>([]);
+  // PRD 4.3: tidak disimpan di localStorage lintas sesi, tetapi disimpan di sessionStorage tab agar refresh F5 tidak menghapus workspace aktif.
+  const [activeMode, setActiveModeState] = useState<ActiveMode>(null);
+  const [activeCompanyId, setActiveCompanyIdState] = useState<number | null>(null);
+
+  const setActiveMode = useCallback((mode: ActiveMode) => {
+    setActiveModeState(mode);
+    try {
+      if (mode) sessionStorage.setItem(SESSION_MODE_KEY, mode);
+      else sessionStorage.removeItem(SESSION_MODE_KEY);
+    } catch {}
+  }, []);
+
+  const setActiveCompanyId = useCallback((companyId: number | null) => {
+    setActiveCompanyIdState(companyId);
+    try {
+      if (companyId !== null) sessionStorage.setItem(SESSION_COMPANY_KEY, String(companyId));
+      else sessionStorage.removeItem(SESSION_COMPANY_KEY);
+    } catch {}
+  }, []);
+  const [notifications, setNotifications] = useState<InAppNotification[]>([]);
+  const [incomingInvitations, setIncomingInvitations] = useState<IncomingInvitation[]>([]);
   const [attendanceData, setAttendanceData] = useState<AttendanceRecord[]>([]);
   const [employeesData, setEmployeesData] = useState<Employee[]>([]);
   // Filter/pencarian halaman presensi & karyawan hidup di sini (bukan di halaman) supaya tidak hilang saat berpindah rute.
@@ -156,10 +204,139 @@ export default function AdminProvider({ children }: { children: React.ReactNode 
     employeesRef.current = employeesData;
   }, [employeesData]);
 
-  // Ambil data karyawan dari database backend Go
+  const activeMembership = useMemo(
+    () => memberships.find((m) => m.companyId === activeCompanyId) ?? null,
+    [memberships, activeCompanyId],
+  );
+
+  // Ambil konteks akun + keanggotaan perusahaan v2 (GET /auth/context) & notifikasi.
+  const refreshContext = useCallback(async () => {
+    try {
+      const res = await apiFetch('/auth/context');
+      if (!res.ok) return;
+      const json = await res.json().catch(() => ({}));
+      const u = json?.data?.user;
+      const list: CompanyMembership[] = Array.isArray(json?.data?.memberships) ? json.data.memberships : [];
+      if (u) {
+        const mappedUser: AdminData = {
+          id: u.id,
+          name: u.fullName || u.name || initialAdminData.name,
+          email: u.email || initialAdminData.email,
+          role: u.role || (u.platformRole === 'super_admin' ? 'Super Admin' : u.platformRole === 'operator' ? 'Operator' : 'Pengguna'),
+          avatar: absoluteMedia(u.avatarUrl || u.avatar, { uploadsOnly: false }),
+          isAdmin: Boolean(u.isAdmin),
+          platformRole: u.platformRole || 'none',
+          isPrimarySuperAdmin: Boolean(u.isPrimarySuperAdmin),
+          mustChangePassword: Boolean(u.mustChangePassword),
+        };
+        setAdminData(mappedUser);
+        try {
+          localStorage.setItem('admin_user', JSON.stringify(u));
+        } catch {}
+      }
+      setMemberships(list);
+
+      // Pulihkan pilihan tab (sessionStorage) bila masih valid, atau auto-pilih bila hanya 1 perusahaan / langsung masuk halaman manajemen.
+      const hasDevRole = u?.platformRole === 'super_admin' || u?.platformRole === 'operator';
+      const manageable = list.filter((m) => (m.role === 'owner' || m.role === 'admin') && !m.isLocked);
+      let savedMode: ActiveMode = null;
+      let savedCompanyId: number | null = null;
+      try {
+        const m = sessionStorage.getItem(SESSION_MODE_KEY);
+        if (m === 'manage' || m === 'developer') savedMode = m;
+        const cid = sessionStorage.getItem(SESSION_COMPANY_KEY);
+        if (cid && Number.isFinite(Number(cid))) savedCompanyId = Number(cid);
+      } catch {}
+
+      const validSavedCompany =
+        savedCompanyId !== null && manageable.some((m) => m.companyId === savedCompanyId)
+          ? savedCompanyId
+          : null;
+
+      let resolvedNotifCompanyId: number | null = null;
+      if (savedMode === 'developer' && hasDevRole) {
+        setActiveModeState('developer');
+        setActiveCompanyIdState(null);
+      } else if (validSavedCompany !== null) {
+        setActiveModeState('manage');
+        setActiveCompanyIdState(validSavedCompany);
+        resolvedNotifCompanyId = validSavedCompany;
+      } else if (!hasDevRole && manageable.length === 1) {
+        setActiveModeState('manage');
+        setActiveCompanyIdState(manageable[0].companyId);
+        resolvedNotifCompanyId = manageable[0].companyId;
+        try {
+          sessionStorage.setItem(SESSION_MODE_KEY, 'manage');
+          sessionStorage.setItem(SESSION_COMPANY_KEY, String(manageable[0].companyId));
+        } catch {}
+      } else if (
+        manageable.length > 0 &&
+        typeof window !== 'undefined' &&
+        window.location.pathname !== '/workspace' &&
+        !window.location.pathname.startsWith('/dev')
+      ) {
+        setActiveModeState('manage');
+        setActiveCompanyIdState(manageable[0].companyId);
+        resolvedNotifCompanyId = manageable[0].companyId;
+      } else {
+        // Tidak ada perusahaan yang bisa dikelola (mis. akun Karyawan biasa) atau sedang memilih di /workspace.
+        setActiveModeState(hasDevRole && savedMode === 'developer' ? 'developer' : null);
+        setActiveCompanyIdState(null);
+        try {
+          sessionStorage.removeItem(SESSION_MODE_KEY);
+          sessionStorage.removeItem(SESSION_COMPANY_KEY);
+        } catch {}
+        if (!u?.isAdmin) {
+          setEmployeesData([]);
+          setAttendanceData([]);
+        }
+      }
+
+      const notifUrl = resolvedNotifCompanyId ? `/notifications?companyId=${resolvedNotifCompanyId}` : '/notifications';
+      const [notifRes, invRes] = await Promise.allSettled([
+        apiFetch(notifUrl),
+        apiFetch('/invitations/my'),
+      ]);
+      if (notifRes.status === 'fulfilled' && notifRes.value.ok) {
+        const nj = await notifRes.value.json().catch(() => ({}));
+        if (Array.isArray(nj?.data)) setNotifications(nj.data);
+      }
+      if (invRes.status === 'fulfilled' && invRes.value.ok) {
+        const ij = await invRes.value.json().catch(() => ({}));
+        if (Array.isArray(ij?.data)) setIncomingInvitations(ij.data);
+      }
+    } catch {
+      // Backend offline
+    } finally {
+      setContextLoaded(true);
+    }
+  }, []);
+
+  // Ambil data karyawan dari database backend Go (v2 per perusahaan bila activeCompanyId ada, atau fallback v1)
   const fetchEmployees = useCallback(async () => {
     try {
+      if (activeCompanyId) {
+        const res = await apiFetch(`/companies/${activeCompanyId}/members`);
+        if (!res.ok) return;
+        const json = await res.json();
+        const list = Array.isArray(json?.data) ? json.data : [];
+        const mappedEmployees: Employee[] = list.map((m: any) => ({
+          id: m.userId ?? m.id,
+          name: m.fullName || m.email,
+          fullName: m.fullName,
+          email: m.email,
+          role: m.jobTitle || (m.role === 'owner' ? 'Owner' : m.role === 'admin' ? 'Admin' : 'Karyawan'),
+          department: m.department || '-',
+          type: m.employeeType || 'Karyawan',
+          employeeType: m.employeeType || 'Karyawan',
+          status: m.isLocked ? 'Terkunci' : 'Aktif',
+        }));
+        setEmployeesData(mappedEmployees);
+        return;
+      }
+      if (!adminData.isAdmin) return;
       const res = await apiFetch('/employees');
+      if (!res.ok) return;
       const json = await res.json();
       const list = Array.isArray(json) ? json : Array.isArray(json?.data) ? json.data : [];
       const mappedEmployees = list.map((emp: Employee) => ({
@@ -174,12 +351,15 @@ export default function AdminProvider({ children }: { children: React.ReactNode 
     } catch {
       // Backend offline: tetap gunakan data yang sudah tersimpan di browser
     }
-  }, []);
+  }, [activeCompanyId, adminData.isAdmin]);
 
   // Ambil log presensi realtime dari database backend Go
   const fetchAttendances = useCallback(async () => {
     try {
-      const res = await apiFetch('/attendances?all=true');
+      const path = activeCompanyId ? `/companies/${activeCompanyId}/attendances` : adminData.isAdmin ? '/attendances?all=true' : '';
+      if (!path) return;
+      const res = await apiFetch(path);
+      if (!res.ok) return;
       const json = await res.json();
       const list = Array.isArray(json) ? json : Array.isArray(json?.data) ? json.data : [];
       const employees = employeesRef.current;
@@ -228,9 +408,9 @@ export default function AdminProvider({ children }: { children: React.ReactNode 
     } catch {
       // Backend offline: tetap gunakan data awal
     }
-  }, []);
+  }, [activeCompanyId, adminData.isAdmin]);
 
-  // Saat dibuka: muat cache dari browser, lalu verifikasi token yang tersimpan.
+  // Saat dibuka: muat cache dari browser, lalu verifikasi token yang tersimpan via GET /auth/context (PRD 4.2 & 4.3).
   useEffect(() => {
     setAdminData(loadAdminData());
     setEmployeesData(loadCachedList<Employee>('loginrek_employees_cache', []));
@@ -248,11 +428,12 @@ export default function AdminProvider({ children }: { children: React.ReactNode 
     let cancelled = false;
     (async () => {
       try {
-        const res = await apiFetch('/auth/me');
+        const res = await apiFetch('/auth/context');
         const json = await res.json().catch(() => ({}));
         if (cancelled) return;
-        if (res.ok && json?.data?.isAdmin) {
+        if (res.ok && json?.data?.user) {
           setIsAuthenticated(true);
+          await refreshContext();
         } else {
           clearSession();
         }
@@ -265,23 +446,43 @@ export default function AdminProvider({ children }: { children: React.ReactNode 
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [refreshContext]);
 
-  // Server menolak token (kedaluwarsa / bukan admin): kembali ke login
+  // Server menolak token (401): kembali ke login
   useEffect(() => {
     const onExpired = () => {
       setDataReady(false);
+      setContextLoaded(false);
       setAdminData(initialAdminData);
+      setMemberships([]);
+      setEmployeesData([]);
+      setAttendanceData([]);
+      setActiveMode(null);
+      setActiveCompanyId(null);
+      setNotifications([]);
+      setIncomingInvitations([]);
       setIsAuthenticated(false);
     };
     window.addEventListener(AUTH_EXPIRED_EVENT, onExpired);
     return () => window.removeEventListener(AUTH_EXPIRED_EVENT, onExpired);
-  }, []);
+  }, [setActiveMode, setActiveCompanyId]);
 
   useEffect(() => {
     if (!isAuthenticated) return;
 
     Promise.allSettled([fetchEmployees(), fetchAttendances()]).then(() => setDataReady(true));
+
+    // Sinkronkan riwayat notifikasi khusus perusahaan aktif setiap kali berpindah perusahaan/mode.
+    const notifUrl =
+      activeMode !== 'developer' && activeCompanyId
+        ? `/notifications?companyId=${activeCompanyId}`
+        : '/notifications';
+    void apiFetch(notifUrl)
+      .then((res) => (res.ok ? res.json().catch(() => ({})) : null))
+      .then((nj) => {
+        if (nj && Array.isArray(nj.data)) setNotifications(nj.data);
+      })
+      .catch(() => {});
 
     // Auto-polling realtime setiap 3 detik agar setiap absensi dari HP langsung muncul otomatis
     const timer = setInterval(() => {
@@ -290,19 +491,38 @@ export default function AdminProvider({ children }: { children: React.ReactNode 
     }, 3000);
 
     return () => clearInterval(timer);
-  }, [isAuthenticated, fetchEmployees, fetchAttendances]);
+  }, [isAuthenticated, activeCompanyId, activeMode, fetchEmployees, fetchAttendances]);
 
   const handleLoginSuccess = useCallback(() => {
+    setContextLoaded(false);
+    setDataReady(false);
+    setMemberships([]);
+    setEmployeesData([]);
+    setAttendanceData([]);
+    setActiveMode(null);
+    setActiveCompanyId(null);
+    setNotifications([]);
+    setIncomingInvitations([]);
     setIsAuthenticated(true);
     setAdminData(loadAdminData());
-  }, []);
+    void refreshContext();
+  }, [refreshContext, setActiveMode, setActiveCompanyId]);
 
   const handleLogout = useCallback(() => {
+    void apiFetch('/auth/logout', { method: 'POST' }).catch(() => {});
     setDataReady(false);
+    setContextLoaded(false);
     clearSession();
     setAdminData(initialAdminData);
+    setMemberships([]);
+    setEmployeesData([]);
+    setAttendanceData([]);
+    setActiveMode(null);
+    setActiveCompanyId(null);
+    setNotifications([]);
+    setIncomingInvitations([]);
     setIsAuthenticated(false);
-  }, []);
+  }, [setActiveMode, setActiveCompanyId]);
 
   const goToLogin = useCallback(() => setIsAuthenticated(false), []);
 
@@ -325,8 +545,18 @@ export default function AdminProvider({ children }: { children: React.ReactNode 
     () => ({
       isAuthenticated,
       authChecked,
+      contextLoaded,
       adminData,
       setAdminData,
+      memberships,
+      activeMode,
+      setActiveMode,
+      activeCompanyId,
+      setActiveCompanyId,
+      activeMembership,
+      notifications,
+      incomingInvitations,
+      refreshContext,
       attendanceData,
       employeesData,
       updateEmployees,
@@ -342,7 +572,15 @@ export default function AdminProvider({ children }: { children: React.ReactNode 
     [
       isAuthenticated,
       authChecked,
+      contextLoaded,
       adminData,
+      memberships,
+      activeMode,
+      activeCompanyId,
+      activeMembership,
+      notifications,
+      incomingInvitations,
+      refreshContext,
       attendanceData,
       employeesData,
       updateEmployees,

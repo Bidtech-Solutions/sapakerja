@@ -1,8 +1,8 @@
 import type { MetadataRoute } from 'next';
 import { SITE_URL } from '@/lib/site';
 
-// Dashboard HR privat: tidak boleh dirayapi. Situs publik terbuka untuk semua, termasuk crawler AI (GEO).
-const PRIVATE = ['/login', '/attendance', '/employees', '/settings'];
+// Dashboard HR & Mode Developer privat: tidak boleh dirayapi. Situs publik terbuka untuk semua, termasuk crawler AI (GEO).
+const PRIVATE = ['/login', '/register', '/forgot-password', '/invite', '/workspace', '/company', '/schedule', '/leaves', '/payroll', '/billing', '/attendance', '/employees', '/settings', '/dev'];
 const AI_CRAWLERS = [
   'GPTBot',
   'OAI-SearchBot',

@@ -1,348 +1,232 @@
 'use client';
 
 import React, { useState, useRef } from 'react';
-import type { Employee } from '@/lib/types';
-import { User, AtSign, Phone, IdCard, Key, Check, FileText, ArrowLeft, AlertTriangle, Eye, EyeOff, Trash2 } from 'lucide-react';
 import { useParams, useRouter } from 'next/navigation';
-import { Redirect, SessionCheck } from '@/components/dashboard/Session';
+import { toast } from 'sonner';
+import { ArrowLeft, Eye, EyeOff, FileUp, Save, Trash2 } from 'lucide-react';
 import { apiFetch } from '@/lib/api';
-import { useAdmin } from '@/components/dashboard/AdminProvider';
+import { cn } from '@/lib/utils';
+import type { Employee } from '@/lib/types';
+import { Redirect, SessionCheck } from '@/components/dashboard/Session';
+import { getInitials, useAdmin } from '@/components/dashboard/AdminProvider';
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
+import { Button } from '@/components/ui/button';
+import { Input } from '@/components/ui/input';
+import { Label } from '@/components/ui/label';
+import { Badge } from '@/components/ui/badge';
+import { Avatar, AvatarFallback, AvatarImage } from '@/components/ui/avatar';
+import { Alert, AlertDescription } from '@/components/ui/alert';
 
-interface EditEmployeePageProps {
-  employee: Employee | null;
+function EditEmployeeView({
+  employee,
+  onBack,
+  onSave,
+  onDelete,
+}: {
+  employee: Employee;
   onBack: () => void;
-  onSave: (employee: Employee) => void | Promise<void>;
+  onSave: (employee: Employee) => Promise<void>;
   onDelete: (employee: Employee) => void;
-}
-
-function EditEmployeePage({ employee, onBack, onSave, onDelete }: EditEmployeePageProps) {
-  const [name, setName] = useState(employee?.name || '');
-  const [email, setEmail] = useState(employee?.email || '');
-  const [phone, setPhone] = useState(employee?.phone || '+62 812-3456-7890');
-  const [role, setRole] = useState(employee?.role || '');
+}) {
+  const [name, setName] = useState(employee.name || '');
+  const [email, setEmail] = useState(employee.email || '');
+  const [phone, setPhone] = useState(employee.phone || '+62 812-3456-7890');
+  const [role, setRole] = useState(employee.role || '');
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
-  const [statusKepegawaian, setStatusKepegawaian] = useState(employee?.type || 'Karyawan');
-  
-  const defaultAvatar = employee?.avatar || '';
-  const [avatarPreview, setAvatarPreview] = useState(defaultAvatar);
-  
+  const [statusKepegawaian, setStatusKepegawaian] = useState(employee.type || 'Karyawan');
+  const [avatarPreview, setAvatarPreview] = useState(employee.avatar || '');
   const [errorMsg, setErrorMsg] = useState('');
+  const [saving, setSaving] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   const handlePhotoUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
-    if (file) {
-      if (file.size > 2 * 1024 * 1024) {
-        setErrorMsg('Ukuran foto maksimal 2 MB.');
-        return;
-      }
-      const reader = new FileReader();
-      reader.onloadend = () => {
-        if (typeof reader.result === 'string') setAvatarPreview(reader.result);
-        setErrorMsg('');
-      };
-      reader.readAsDataURL(file);
-    }
-  };
-
-  const handleRemovePhoto = () => {
-    setAvatarPreview('');
-  };
-
-  const handleSave = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!name.trim()) {
-      setErrorMsg('Nama Lengkap tidak boleh kosong.');
+    if (!file) return;
+    if (file.size > 2 * 1024 * 1024) {
+      setErrorMsg('Ukuran foto maksimal 2 MB.');
       return;
     }
-    if (!role.trim()) {
-      setErrorMsg('Role / Jabatan tidak boleh kosong.');
-      return;
-    }
-    if (password.trim() && password.trim().length < 8) {
-      setErrorMsg(`Password baru belum memenuhi syarat: saat ini baru ${password.trim().length} karakter (minimal 8 karakter).`);
-      return;
-    }
-
-    const initials = name.trim().split(' ').map((n) => n[0]).join('').slice(0, 2).toUpperCase() || employee?.initials || 'EM';
-
-    const updatedEmployee = {
-      ...employee,
-      name: name.trim(),
-      email: email.trim(),
-      phone: phone.trim(),
-      role: role.trim(),
-      type: statusKepegawaian,
-      avatar: avatarPreview,
-      initials,
-      ...(password.trim() ? { password: password.trim() } : {})
+    const reader = new FileReader();
+    reader.onloadend = () => {
+      if (typeof reader.result === 'string') setAvatarPreview(reader.result);
+      setErrorMsg('');
     };
+    reader.readAsDataURL(file);
+  };
 
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!name.trim()) return setErrorMsg('Nama Lengkap tidak boleh kosong.');
+    if (!role.trim()) return setErrorMsg('Role / Jabatan tidak boleh kosong.');
+    if (password.trim() && password.trim().length < 8) {
+      return setErrorMsg(`Password baru minimal 8 karakter (${password.trim().length}/8).`);
+    }
+    setSaving(true);
+    setErrorMsg('');
     try {
-      await onSave(updatedEmployee as Employee);
+      await onSave({
+        ...employee,
+        name: name.trim(),
+        email: email.trim(),
+        phone: phone.trim(),
+        role: role.trim(),
+        type: statusKepegawaian,
+        avatar: avatarPreview,
+        initials: getInitials(name.trim()),
+        ...(password.trim() ? { password: password.trim() } : {}),
+      });
     } catch (err) {
       setErrorMsg((err instanceof Error && err.message) || 'Gagal menyimpan perubahan.');
+    } finally {
+      setSaving(false);
     }
   };
 
   return (
-    <div className="edit-employee-view">
-      {/* Back button link */}
-      <button 
-        type="button" 
-        className="btn-back-link" 
-        onClick={onBack}
-        title="Kembali ke Data Karyawan"
-      >
-        <ArrowLeft size={16} />
-        <span>Kembali ke Data Karyawan</span>
-      </button>
-
-      {/* Page Title & Subtitle + Tombol Hapus */}
-      <div className="edit-employee-header">
+    <div className="space-y-6">
+      <div className="space-y-2">
+        <Button type="button" variant="ghost" size="sm" onClick={onBack} className="-ml-2">
+          <ArrowLeft className="size-4" /> Kembali ke Data Karyawan
+        </Button>
         <div>
-          <h1 className="page-title edit-employee-title">
-            Edit Data Karyawan — {employee?.name || 'Karyawan'}
+          <div className="text-[11px] font-bold uppercase tracking-[0.08em] text-primary">Direktori Tim</div>
+          <h1 className="text-2xl font-extrabold tracking-tight text-foreground">
+            Edit Data Karyawan — {employee.name}
           </h1>
-          <p className="page-subtitle edit-employee-subtitle">
-            Perbarui informasi identitas, role/jabatan, status kepegawaian, dan konfigurasi akses presensi karyawan.
+          <p className="mt-1 text-sm text-muted-foreground">
+            Perbarui identitas, jabatan, status kepegawaian, dan kata sandi akun karyawan.
           </p>
         </div>
       </div>
 
-      {errorMsg && (
-        <div className="form-error-alert" role="alert">
-          {errorMsg}
-        </div>
-      )}
-
-      {/* Main 2-Column Layout */}
-      <div className="edit-employee-layout">
-        {/* Left Column: Form Card + Action Buttons Below */}
-        <div className="edit-left-column">
-          <div className="edit-form-card">
-            <form onSubmit={handleSave} className="edit-fields-container">
-              {/* Field: Nama Lengkap */}
-              <div className="edit-field-group">
-                <label className="edit-field-label">Nama Lengkap</label>
-                <div className="edit-input-wrapper">
-                  <User size={18} className="edit-input-icon" />
-                  <input
-                    type="text"
-                    className="edit-text-input"
-                    value={name}
-                    onChange={(e) => setName(e.target.value)}
-                    placeholder="Contoh: Budi Santoso"
-                    required
-                  />
+      <div className="grid grid-cols-1 gap-5 lg:grid-cols-12 items-start">
+        <Card className="lg:col-span-8">
+          <CardHeader className="border-b border-border/70">
+            <CardTitle>Formulir Profil Karyawan</CardTitle>
+            <CardDescription>Kosongkan kolom password bila tidak ingin mengganti sandi.</CardDescription>
+          </CardHeader>
+          <CardContent className="pt-5">
+            {errorMsg && (
+              <Alert variant="destructive" className="mb-4">
+                <AlertDescription>{errorMsg}</AlertDescription>
+              </Alert>
+            )}
+            <form onSubmit={handleSubmit} className="space-y-4">
+              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                <div className="space-y-1.5">
+                  <Label htmlFor="edit-name">Nama Lengkap</Label>
+                  <Input id="edit-name" value={name} onChange={(e) => setName(e.target.value)} required />
+                </div>
+                <div className="space-y-1.5">
+                  <Label htmlFor="edit-email">Alamat Email</Label>
+                  <Input id="edit-email" type="email" value={email} onChange={(e) => setEmail(e.target.value)} required />
+                </div>
+                <div className="space-y-1.5">
+                  <Label htmlFor="edit-phone">Nomor WhatsApp / HP</Label>
+                  <Input id="edit-phone" value={phone} onChange={(e) => setPhone(e.target.value)} />
+                </div>
+                <div className="space-y-1.5">
+                  <Label htmlFor="edit-role">Role / Jabatan</Label>
+                  <Input id="edit-role" value={role} onChange={(e) => setRole(e.target.value)} required />
                 </div>
               </div>
 
-              {/* Field: Alamat Email */}
-              <div className="edit-field-group">
-                <label className="edit-field-label">Alamat Email</label>
-                <div className="edit-input-wrapper">
-                  <AtSign size={18} className="edit-input-icon" />
-                  <input
-                    type="email"
-                    className="edit-text-input"
-                    value={email}
-                    onChange={(e) => setEmail(e.target.value)}
-                    placeholder="budi.santoso@loginrek.id"
-                    required
-                  />
-                </div>
-              </div>
-
-              {/* Field: Nomor WhatsApp / HP */}
-              <div className="edit-field-group">
-                <label className="edit-field-label">Nomor WhatsApp / HP</label>
-                <div className="edit-input-wrapper">
-                  <Phone size={18} className="edit-input-icon" />
-                  <input
-                    type="text"
-                    className="edit-text-input"
-                    value={phone}
-                    onChange={(e) => setPhone(e.target.value)}
-                    placeholder="+62 812-3456-7890"
-                  />
-                </div>
-              </div>
-
-              {/* Field: Role / Jabatan */}
-              <div className="edit-field-group">
-                <label className="edit-field-label">Role / Jabatan</label>
-                <div className="edit-input-wrapper">
-                  <IdCard size={18} className="edit-input-icon" />
-                  <input
-                    type="text"
-                    className="edit-text-input"
-                    value={role}
-                    onChange={(e) => setRole(e.target.value)}
-                    placeholder="Senior Backend Developer"
-                    required
-                  />
-                </div>
-              </div>
-
-              {/* Field: Ganti Pasword karyawan */}
-              <div className="edit-field-group">
-                <label className="edit-field-label">Ganti Password Karyawan</label>
-                <div className={`edit-input-wrapper ${password && password.length < 8 ? 'input-warning' : password.length >= 8 ? 'input-success' : ''}`}>
-                  <Key size={18} className="edit-input-icon" />
-                  <input
+              <div className="space-y-1.5">
+                <Label htmlFor="edit-pw">Ganti Password Karyawan (Opsional)</Label>
+                <div className="relative">
+                  <Input
+                    id="edit-pw"
                     type={showPassword ? 'text' : 'password'}
-                    className="edit-text-input"
-                    value={password}
-                    onChange={(e) => {
-                      setPassword(e.target.value);
-                      if (errorMsg && e.target.value.length >= 8) {
-                        setErrorMsg('');
-                      }
-                    }}
                     placeholder="Kosongkan jika tidak diubah (min. 8 karakter)"
+                    value={password}
+                    onChange={(e) => setPassword(e.target.value)}
+                    className="pr-9"
                   />
                   <button
                     type="button"
-                    className="btn-toggle-password-inline"
-                    onClick={() => setShowPassword(!showPassword)}
-                    aria-label={showPassword ? 'Sembunyikan password' : 'Tampilkan password'}
+                    onClick={() => setShowPassword((v) => !v)}
+                    aria-label="Toggle password"
+                    className="absolute top-1/2 right-2.5 -translate-y-1/2 text-muted-foreground hover:text-foreground"
                   >
-                    {showPassword ? <EyeOff size={16} /> : <Eye size={16} />}
+                    {showPassword ? <EyeOff className="size-4" /> : <Eye className="size-4" />}
                   </button>
                 </div>
-
-                {password.length > 0 && password.length < 8 ? (
-                  <div className="password-validation-warning" role="alert">
-                    <AlertTriangle size={14} className="warning-icon" />
-                    <span>Password baru kurang dari 8 karakter ({password.length}/8 karakter)</span>
-                  </div>
-                ) : password.length >= 8 ? (
-                  <div className="password-validation-success">
-                    <Check size={14} className="success-icon" />
-                    <span>Minimal 8 karakter terpenuhi ({password.length} karakter)</span>
-                  </div>
-                ) : (
-                  <span className="edit-field-hint">Kosongkan jika tidak ingin mengubah password akun karyawan.</span>
-                )}
               </div>
 
-              {/* Field: Status Kepegawaian */}
-              <div className="edit-field-group">
-                <label className="edit-field-label">Status Kepegawaian</label>
-                <div className="status-segmented-grid">
-                  {/* Option 1: Karyawan / Tetap */}
-                  <div
-                    className={`status-segment-btn ${statusKepegawaian === 'Karyawan' ? 'active' : ''}`}
-                    onClick={() => setStatusKepegawaian('Karyawan')}
-                    role="button"
-                    tabIndex={0}
-                  >
-                    <span className="status-segment-title">Karyawan</span>
-                    <span className="status-segment-sub">Tetap</span>
-                  </div>
+              <div className="space-y-2">
+                <Label>Status Kepegawaian</Label>
+                <div className="grid grid-cols-3 gap-2.5">
+                  {['Karyawan', 'Magang', 'PKL'].map((st) => (
+                    <button
+                      key={st}
+                      type="button"
+                      onClick={() => setStatusKepegawaian(st)}
+                      className={cn(
+                        'rounded-xl border px-3 py-2.5 text-xs font-bold transition-colors',
+                        statusKepegawaian === st
+                          ? 'border-primary bg-accent/60 text-primary'
+                          : 'border-border bg-card text-muted-foreground hover:bg-surface-subtle',
+                      )}
+                    >
+                      {st}
+                    </button>
+                  ))}
+                </div>
+              </div>
 
-                  {/* Option 2: Magang / Intern */}
-                  <div
-                    className={`status-segment-btn ${statusKepegawaian === 'Magang' ? 'active' : ''}`}
-                    onClick={() => setStatusKepegawaian('Magang')}
-                    role="button"
-                    tabIndex={0}
-                  >
-                    <span className="status-segment-title">Magang</span>
-                    <span className="status-segment-sub">Intern</span>
-                  </div>
-
-                  {/* Option 3: PKL / Vokasi */}
-                  <div
-                    className={`status-segment-btn ${statusKepegawaian === 'PKL' ? 'active' : ''}`}
-                    onClick={() => setStatusKepegawaian('PKL')}
-                    role="button"
-                    tabIndex={0}
-                  >
-                    <span className="status-segment-title">PKL</span>
-                    <span className="status-segment-sub">Vokasi</span>
-                  </div>
+              <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border/70 pt-4">
+                <Button type="button" variant="destructiveSoft" onClick={() => onDelete(employee)}>
+                  <Trash2 className="size-4" /> Hapus Karyawan
+                </Button>
+                <div className="flex gap-2">
+                  <Button type="button" variant="outline" onClick={onBack}>
+                    Batal
+                  </Button>
+                  <Button type="submit" disabled={saving}>
+                    <Save className="size-4" /> {saving ? 'Menyimpan...' : 'Simpan Perubahan'}
+                  </Button>
                 </div>
               </div>
             </form>
-          </div>
+          </CardContent>
+        </Card>
 
-          {/* Action Buttons Row directly underneath the Left Card */}
-          <div className="edit-actions-row">
-            <button
-              type="button"
-              className="btn-edit-cancel"
-              onClick={onBack}
-            >
-              Batal
-            </button>
-            <button
-              type="button"
-              className="btn-edit-save"
-              onClick={handleSave}
-            >
-              <Check size={16} />
-              <span>Simpan Perubahan</span>
-            </button>
-            {onDelete && (
-              <button
-                type="button"
-                className="btn-edit-delete-emp"
-                onClick={() => employee && onDelete(employee)}
-                title="Hapus Karyawan ini"
-              >
-                <Trash2 size={16} />
-                <span>Hapus Karyawan</span>
-              </button>
-            )}
-          </div>
-        </div>
-
-        {/* Right Column: Photo Card */}
-        <div className="edit-right-column">
-          <div className="edit-photo-card">
-            <div className="edit-avatar-circle">
-              {avatarPreview ? (
-                <img
-                  src={avatarPreview}
-                  alt={name || 'Foto Karyawan'}
-                  className="edit-avatar-img"
-                />
-              ) : (
-                <div className="edit-avatar-placeholder">
-                  {name.trim() ? name.trim().slice(0, 2).toUpperCase() : <User size={48} className="text-slate-400" />}
-                </div>
-              )}
+        {/* Right Sticky Avatar Card */}
+        <Card className="lg:col-span-4 lg:sticky lg:top-20">
+          <CardHeader className="border-b border-border/70">
+            <CardTitle>Foto Profil</CardTitle>
+            <CardDescription>Format JPG/PNG maks. 2 MB</CardDescription>
+          </CardHeader>
+          <CardContent className="pt-5 flex flex-col items-center text-center space-y-4">
+            <Avatar className="size-24 border-2 border-primary/25 shadow-sm">
+              <AvatarImage src={avatarPreview || '/images/default-avatar.webp'} alt={name} />
+              <AvatarFallback className="text-2xl">{getInitials(name || 'EM')}</AvatarFallback>
+            </Avatar>
+            <div className="space-y-1">
+              <div className="text-base font-extrabold text-foreground">{name || 'Karyawan'}</div>
+              <div className="text-xs text-muted-foreground">{role || '—'}</div>
+              <Badge variant="default">{statusKepegawaian}</Badge>
             </div>
-
             <input
               type="file"
               ref={fileInputRef}
               accept="image/*"
-              className="hidden-file-input"
+              className="hidden"
               onChange={handlePhotoUpload}
             />
-
-            <button
-              type="button"
-              className="btn-edit-upload-photo"
-              onClick={() => fileInputRef.current?.click()}
-            >
-              <FileText size={16} />
-              <span>Unggah Foto</span>
-            </button>
-
-            <button
-              type="button"
-              className="btn-edit-delete-photo"
-              onClick={handleRemovePhoto}
-            >
-              Hapus Foto
-            </button>
-          </div>
-        </div>
+            <div className="flex w-full flex-col gap-2">
+              <Button type="button" variant="outline" className="w-full" onClick={() => fileInputRef.current?.click()}>
+                <FileUp className="size-4" /> Unggah Foto
+              </Button>
+              {avatarPreview && (
+                <Button type="button" variant="destructiveSoft" className="w-full" onClick={() => setAvatarPreview('')}>
+                  Hapus Foto
+                </Button>
+              )}
+            </div>
+          </CardContent>
+        </Card>
       </div>
     </div>
   );
@@ -353,10 +237,9 @@ export default function Page() {
   const router = useRouter();
   const { employeesData, updateEmployees, dataReady, setEmployeesView } = useAdmin();
   const employee = employeesData.find((e) => String(e.id) === id) ?? null;
-  // Tunggu data pertama sebelum menyimpulkan karyawan tidak ada (buka langsung / muat ulang halaman ubah).
   if (!employee) return dataReady ? <Redirect to="/employees" /> : <SessionCheck />;
   return (
-    <EditEmployeePage
+    <EditEmployeeView
       employee={employee}
       onBack={() => router.push('/employees')}
       onSave={async (updatedEmp) => {
@@ -377,16 +260,14 @@ export default function Page() {
           throw new Error('Server tidak dapat dihubungi. Perubahan belum disimpan.');
         }
         const json: { message?: string; employee?: Partial<Employee> } = await res.json().catch(() => ({}));
-        if (!res.ok) {
-          throw new Error(json.message || 'Gagal menyimpan perubahan.');
-        }
+        if (!res.ok) throw new Error(json.message || 'Gagal menyimpan perubahan.');
         if (json.employee) {
           updateEmployees((prev) => prev.map((e) => (e.id === updatedEmp.id ? { ...e, ...json.employee } : e)));
         }
+        toast.success('Data karyawan berhasil diperbarui.');
         router.push('/employees');
       }}
       onDelete={(emp) => {
-        // Modal konfirmasi hapus ada di daftar: state-nya di AdminProvider agar selamat dari perpindahan halaman.
         setEmployeesView((prev) => ({ ...prev, employeeToDelete: emp }));
         router.push('/employees');
       }}
