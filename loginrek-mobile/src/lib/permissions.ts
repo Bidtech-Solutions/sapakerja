@@ -1,4 +1,4 @@
-import { Platform } from 'react-native';
+  import { Platform } from 'react-native';
 import { Camera } from 'expo-camera';
 import * as ImagePicker from 'expo-image-picker';
 import * as Location from 'expo-location';

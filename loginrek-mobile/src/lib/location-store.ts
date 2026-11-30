@@ -53,6 +53,13 @@ export interface VerifyResult {
   error?: string;
 }
 
+export interface VerifyOptions {
+  /** Override titik kantor (mis. koordinat perusahaan aktif dari backend v2). */
+  officeOverride?: OfficeConfig | null;
+  /** Lewati pengecekan radius klien bila perusahaan belum mengatur koordinat GPS kantor. */
+  skipGeofence?: boolean;
+}
+
 const OFFICE_STORAGE_KEY = 'loginrek.officeConfig.v3';
 
 /**
@@ -138,8 +145,9 @@ export const locationStore = {
   // Periksa apakah karyawan saat ini berada di dalam radius kantor.
   // Di perangkat sungguhan, lokasi yang kurang presisi / palsu / gagal dibaca MENOLAK absen (problem).
   // Titik kantor hanya dipakai sebagai pengganti di web dan mode dev (emulator tanpa GPS).
-  verifyLocation: async (): Promise<VerifyResult> => {
-    const office = await locationStore.getOfficeConfig();
+  verifyLocation: async (options?: VerifyOptions): Promise<VerifyResult> => {
+    const office = options?.officeOverride ?? (await locationStore.getOfficeConfig());
+    const skipGeofence = Boolean(options?.skipGeofence);
     const blocked = (problem: LocationProblem, extra: Partial<VerifyResult> = {}): VerifyResult => ({
       isInside: false,
       distanceMeters: 0,
@@ -151,7 +159,7 @@ export const locationStore = {
     const atOffice = (extra: Partial<VerifyResult> = {}): VerifyResult => ({
       isInside: true,
       distanceMeters: 0,
-      currentCoords: { latitude: office.latitude, longitude: office.longitude },
+      currentCoords: skipGeofence ? null : { latitude: office.latitude, longitude: office.longitude },
       office,
       ...extra,
     });
@@ -162,7 +170,7 @@ export const locationStore = {
       if (Platform.OS !== 'web') {
         // Izin sudah diberikan tetapi hanya "perkiraan" (iOS: Precise Location mati; Android: hanya COARSE).
         const permission = await Location.getForegroundPermissionsAsync();
-        if (permission.ios?.accuracy === 'reduced' || permission.android?.accuracy === 'coarse') {
+        if (!skipGeofence && (permission.ios?.accuracy === 'reduced' || permission.android?.accuracy === 'coarse')) {
           return blocked('imprecise');
         }
 
@@ -180,26 +188,35 @@ export const locationStore = {
             LIVE_FIX_TIMEOUT_MS
           );
           // GPS yang baru menyala sering memberi bacaan pertama yang kasar: coba sekali lagi.
-          if (tooCoarse(location.coords.accuracy)) {
+          if (!skipGeofence && tooCoarse(location.coords.accuracy)) {
             location = await withTimeout(
               Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.Highest }),
               LIVE_FIX_TIMEOUT_MS
             );
           }
         }
-        if (location.mocked) return blocked('mocked');
+        if (!skipGeofence && location.mocked) return blocked('mocked');
         const accuracy = location.coords.accuracy;
-        if (accuracy != null && accuracy < 0) return blocked('unavailable'); // bacaan tidak valid (iOS: -1)
-        if (tooCoarse(accuracy)) return blocked('imprecise', { accuracyMeters: Math.round(accuracy ?? 0) });
+        if (!skipGeofence && accuracy != null && accuracy < 0) return blocked('unavailable'); // bacaan tidak valid (iOS: -1)
+        if (!skipGeofence && tooCoarse(accuracy)) return blocked('imprecise', { accuracyMeters: Math.round(accuracy ?? 0) });
         coords = { latitude: location.coords.latitude, longitude: location.coords.longitude };
       } else if (typeof navigator !== 'undefined' && navigator.geolocation) {
         coords = await new Promise((resolve) => {
           navigator.geolocation.getCurrentPosition(
             (pos) => resolve({ latitude: pos.coords.latitude, longitude: pos.coords.longitude }),
-            () => resolve({ latitude: office.latitude, longitude: office.longitude }),
+            () => resolve(skipGeofence ? null : { latitude: office.latitude, longitude: office.longitude }),
             { enableHighAccuracy: true, timeout: 4000 }
           );
         });
+      }
+
+      if (skipGeofence) {
+        return {
+          isInside: true,
+          distanceMeters: 0,
+          currentCoords: coords,
+          office,
+        };
       }
 
       if (!coords) return Platform.OS === 'web' ? atOffice() : blocked('unavailable');
@@ -219,6 +236,7 @@ export const locationStore = {
         office,
       };
     } catch (err: any) {
+      if (skipGeofence) return atOffice({ error: err?.message });
       // Web dan mode dev (emulator tanpa GPS) boleh memakai titik kantor; produksi tidak.
       if (Platform.OS === 'web' || __DEV__) return atOffice({ error: err?.message });
       return blocked('unavailable', { error: err?.message });

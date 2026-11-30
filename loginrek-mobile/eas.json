@@ -12,7 +12,9 @@
       },
       "env": {
         "EXPO_PUBLIC_API_URL": "https://api.sapakerja.com/api/v1",
-        "EXPO_PUBLIC_APP_ENV": "development"
+        "EXPO_PUBLIC_APP_ENV": "development",
+        "EXPO_PUBLIC_GOOGLE_IOS_CLIENT_ID": "307840385367-u28qonfbb11o69kjjviqib135r1el451.apps.googleusercontent.com",
+        "EXPO_PUBLIC_GOOGLE_WEB_CLIENT_ID": "307840385367-69rf6fdiagu5jbj90t7eb3epbv2dl9ji.apps.googleusercontent.com"
       },
       "channel": "development"
     },
@@ -23,7 +25,9 @@
       },
       "env": {
         "EXPO_PUBLIC_APP_ENV": "preview",
-        "EXPO_PUBLIC_API_URL": "https://api.sapakerja.com/api/v1"
+        "EXPO_PUBLIC_API_URL": "https://api.sapakerja.com/api/v1",
+        "EXPO_PUBLIC_GOOGLE_IOS_CLIENT_ID": "307840385367-u28qonfbb11o69kjjviqib135r1el451.apps.googleusercontent.com",
+        "EXPO_PUBLIC_GOOGLE_WEB_CLIENT_ID": "307840385367-69rf6fdiagu5jbj90t7eb3epbv2dl9ji.apps.googleusercontent.com"
       },
       "channel": "preview"
     },
@@ -31,7 +35,9 @@
       "autoIncrement": true,
       "env": {
         "EXPO_PUBLIC_APP_ENV": "production",
-        "EXPO_PUBLIC_API_URL": "https://api.sapakerja.com/api/v1"
+        "EXPO_PUBLIC_API_URL": "https://api.sapakerja.com/api/v1",
+        "EXPO_PUBLIC_GOOGLE_IOS_CLIENT_ID": "307840385367-u28qonfbb11o69kjjviqib135r1el451.apps.googleusercontent.com",
+        "EXPO_PUBLIC_GOOGLE_WEB_CLIENT_ID": "307840385367-69rf6fdiagu5jbj90t7eb3epbv2dl9ji.apps.googleusercontent.com"
       },
       "channel": "production"
     },

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useMemo, useState } from 'react';
 import {
   Image,
   Modal,
@@ -15,11 +15,15 @@ import { StatusBar } from 'expo-status-bar';
 import { Feather } from '@expo/vector-icons';
 import { router, useFocusEffect } from 'expo-router';
 
+import { AppHeader } from '@/components/AppHeader';
 import { userStore, UserAccount, AttendanceRecord } from '@/lib/session';
 import { attendanceApi, AttendanceResponse, getMediaUrl } from '@/lib/api';
+import { MobileTabBar } from '@/lib/mobile-tab-bar';
+import { useWorkspaceStore } from '@/lib/workspace-store';
 import {
   isSameDay,
   monthName,
+  normalizeClockIn,
   parseISODate,
   recordDayLabel,
   recordFromServer,
@@ -28,12 +32,11 @@ import {
   weekdayShortNames,
 } from '@/lib/attendance-format';
 
-// Format jam digital realtime 24 jam
-function formatTime24(date: Date): string {
-  const h = String(date.getHours()).padStart(2, '0');
-  const m = String(date.getMinutes()).padStart(2, '0');
-  const s = String(date.getSeconds()).padStart(2, '0');
-  return `${h}:${m}:${s} WIB`;
+function isRealCheckIn(att: { clockInTime?: string | null; status?: string | null }): boolean {
+  const s = (att.status ?? '').trim().toLowerCase();
+  if (s === 'cuti' || s === 'sakit' || s.startsWith('izin')) return false;
+  const clean = normalizeClockIn(att.clockInTime ?? '').trim();
+  return Boolean(clean && clean !== '-' && clean !== '---' && clean !== '—');
 }
 
 export interface ActivityItem {
@@ -112,8 +115,8 @@ function recordDayNumber(rec: AttendanceRecord): number | null {
 export default function HistoryScreen() {
   const insets = useSafeAreaInsets();
   const { t } = useTranslation();
+  const { activeCompanyId } = useWorkspaceStore();
   const [currentUser, setCurrentUser] = useState<UserAccount | null>(null);
-  const [currentTime, setCurrentTime] = useState(() => formatTime24(new Date()));
   const [selectedMonthIdx, setSelectedMonthIdx] = useState(INITIAL_INDEX);
   const [showMonthPicker, setShowMonthPicker] = useState(false);
   const [selectedDateFilter, setSelectedDateFilter] = useState<number | null>(null);
@@ -128,76 +131,67 @@ export default function HistoryScreen() {
       return;
     }
 
-    // 1. Ambil seluruh riwayat presensi user dari server (terisolasi per akun)
+    // 1. Ambil seluruh riwayat presensi user dari server (terisolasi per perusahaan aktif)
     try {
-      const historyRes = await attendanceApi.myHistory({ all: true });
+      const historyRes = await attendanceApi.myHistory({ all: true, companyId: activeCompanyId });
       if (historyRes?.data) {
-        setServerHistory(historyRes.data);
+        const realCheckIns = historyRes.data.filter(isRealCheckIn);
+        setServerHistory(realCheckIns);
 
-        if (historyRes.data.length > 0) {
-          const recentRecords: AttendanceRecord[] = historyRes.data
-            .slice(0, 5)
-            .map((att) =>
-              recordFromServer(
-                att,
-                att.photoPath ? (getMediaUrl(att.photoPath) ?? undefined) : undefined,
-              ),
-            );
-
-          const onTimeCount = historyRes.data.filter((a) => !a.isLate).length;
-          const lateCount = historyRes.data.filter((a) => a.isLate).length;
-
-          u = {
-            ...u,
-            history: recentRecords,
-            onTimeCount,
-            lateCount,
-          };
-          await userStore.setCurrentUser(u);
-        }
-      }
-    } catch {}
-
-    // 2. Ambil status presensi hari ini
-    try {
-      const res = await attendanceApi.getToday();
-      if (res?.data?.hasAttended && res.data.attendance) {
-        const att = res.data.attendance;
-        const currentHistory = u.history || [];
-        const alreadyInHistory = currentHistory.some(
-          (h) =>
-            h.clockIn === att.clockInTime ||
-            h.time.includes(att.clockInTime) ||
-            (h.id && h.id === String(att.id))
-        );
-
-        let updatedHistory = currentHistory;
-        if (!alreadyInHistory) {
-          const newRecord: AttendanceRecord = recordFromServer(
-            { ...att, date: att.date || res.data.today },
-            att.photoPath ? (getMediaUrl(att.photoPath) ?? undefined) : undefined,
+        const recentRecords: AttendanceRecord[] = realCheckIns
+          .slice(0, 5)
+          .map((att) =>
+            recordFromServer(
+              att,
+              att.photoPath ? (getMediaUrl(att.photoPath) ?? undefined) : undefined,
+            ),
           );
-          updatedHistory = [newRecord, ...currentHistory.slice(0, 4)];
-        }
+
+        const currentMonthRecords = realCheckIns.filter((a) =>
+          (a.date ?? '').startsWith(currentYearMonth),
+        );
+        const onTimeCount = currentMonthRecords.filter((a) => !a.isLate).length;
+        const lateCount = currentMonthRecords.filter((a) => a.isLate).length;
 
         u = {
           ...u,
-          todayCheckIn: {
-            date: res.data.today,
-            time: att.clockInTime,
-            isLate: att.isLate,
-            photoUri: att.photoPath ? (getMediaUrl(att.photoPath) ?? undefined) : u.todayCheckIn?.photoUri,
-          },
-          history: updatedHistory,
-          onTimeCount: !att.isLate ? Math.max(u.onTimeCount, 1) : u.onTimeCount,
-          lateCount: att.isLate ? Math.max(u.lateCount, 1) : u.lateCount,
+          history: recentRecords,
+          onTimeCount,
+          lateCount,
         };
         await userStore.setCurrentUser(u);
       }
     } catch {}
 
+    // 2. Ambil status presensi hari ini khusus perusahaan aktif
+    try {
+      const res = await attendanceApi.getToday(activeCompanyId);
+      if (res?.data?.hasAttended && res.data.attendance) {
+        const att = res.data.attendance;
+        const real = isRealCheckIn(att);
+        const cleanClockIn = real ? normalizeClockIn(att.clockInTime) : '';
+        u = {
+          ...u,
+          todayCheckIn: {
+            date: res.data.today,
+            companyId: activeCompanyId ?? null,
+            time: cleanClockIn,
+            isLate: att.isLate,
+            status: att.status,
+            photoUri: att.photoPath
+              ? (getMediaUrl(att.photoPath) ?? undefined)
+              : u.todayCheckIn?.photoUri,
+          },
+        };
+        await userStore.setCurrentUser(u);
+      } else if (res?.data && !res.data.hasAttended) {
+        u = { ...u, todayCheckIn: null };
+        await userStore.setCurrentUser(u);
+      }
+    } catch {}
+
     setCurrentUser(u);
-  }, []);
+  }, [activeCompanyId]);
 
   // Ambil user yang sedang aktif login setiap kali halaman riwayat aktif
   useFocusEffect(
@@ -209,19 +203,9 @@ export default function HistoryScreen() {
   // Tarik ke bawah untuk refresh (Pull-to-Refresh)
   const onRefresh = useCallback(async () => {
     setRefreshing(true);
-    setCurrentTime(formatTime24(new Date()));
     await loadUser();
     setRefreshing(false);
   }, [loadUser]);
-
-  // Jam realtime berdetak setiap detik
-  useEffect(() => {
-    function updateClock() {
-      setCurrentTime(formatTime24(new Date()));
-    }
-    const interval = setInterval(updateClock, 1000);
-    return () => clearInterval(interval);
-  }, []);
 
   const currentMonth = MONTHS_DATA[selectedMonthIdx];
   const isCurrentMonth = currentMonth.id === currentYearMonth;
@@ -396,17 +380,13 @@ export default function HistoryScreen() {
       <View style={styles.screen}>
         <StatusBar style="dark" />
 
-        {/* Top Header Bersih: Nama, Role, & Jam Digital */}
-        <View style={[styles.detailTopHeader, { paddingTop: insets.top + 10 }]}>
-          <View>
-            <Text style={styles.userName}>{currentUser?.fullName ?? t('common.employee')}</Text>
-            <Text style={styles.userRole}>{currentUser?.role ?? t('common.employee')}</Text>
-          </View>
-          <View style={styles.clockPill}>
-            <Feather name="clock" size={13} color="#047857" style={styles.clockIcon} />
-            <Text style={styles.clockText}>{currentTime}</Text>
-          </View>
-        </View>
+        {/* Header Seragam 1 Baris: Judul Detail Presensi & Jam */}
+        <AppHeader
+          fullWidth
+          title="Detail Presensi"
+          showBack
+          onBack={() => setSelectedDetailItem(null)}
+        />
 
         {/* Konten Scroll: Foto Bukti, Waktu, Status */}
         <ScrollView
@@ -491,11 +471,14 @@ export default function HistoryScreen() {
     <View style={styles.screen}>
       <StatusBar style="dark" />
 
+      {/* Header Seragam 1 Baris: Judul Riwayat Presensi & Jam */}
+      <AppHeader fullWidth title="Riwayat Presensi" showBack />
+
       <ScrollView
         contentContainerStyle={[
           styles.scrollContent,
           {
-            paddingTop: insets.top + 16,
+            paddingTop: 16,
             paddingBottom: 80 + Math.max(insets.bottom, 12),
           },
         ]}
@@ -506,22 +489,9 @@ export default function HistoryScreen() {
             onRefresh={onRefresh}
             colors={['#0E7C86']}
             tintColor="#0E7C86"
-            progressViewOffset={insets.top + 10}
           />
         }
       >
-        {/* Top Header: Profil & Jam Realtime */}
-        <View style={styles.topHeader}>
-          <View>
-            <Text style={styles.userName}>{currentUser?.fullName ?? t('common.employee')}</Text>
-            <Text style={styles.userRole}>{currentUser?.role ?? t('common.employee')}</Text>
-          </View>
-          <View style={styles.clockPill}>
-            <Feather name="clock" size={13} color="#047857" style={styles.clockIcon} />
-            <Text style={styles.clockText}>{currentTime}</Text>
-          </View>
-        </View>
-
         {/* Month Selector Card (Klik tengah untuk buka kalender presensi) */}
         <View style={styles.monthSelectorCard}>
           <Pressable
@@ -772,41 +742,8 @@ export default function HistoryScreen() {
         )}
       </ScrollView>
 
-      {/* Bottom Navigation Bar */}
-      <View
-        style={[
-          styles.bottomNav,
-          {
-            height: 64 + Math.max(insets.bottom, 12),
-            paddingBottom: Math.max(insets.bottom, 12),
-          },
-        ]}
-      >
-        {/* Tab Riwayat (Aktif) */}
-        <Pressable style={styles.tabButton} onPress={() => {}}>
-          <Feather name="rotate-ccw" size={22} color="#05564E" />
-          <Text style={[styles.tabLabel, { color: '#05564E', fontWeight: '700' }]}>{t('common.tabs.history')}</Text>
-        </Pressable>
-
-        {/* Tab Tengah: Floating Tombol Beranda */}
-        <View style={styles.centerFabContainer}>
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel={t('common.backToHome')}
-            onPress={() => router.replace('/(app)/home')}
-            style={({ pressed }) => [styles.fabButton, pressed && styles.fabButtonPressed]}
-          >
-            <Feather name="home" size={26} color="#FFFFFF" />
-          </Pressable>
-          <Text style={[styles.fabLabel, { color: '#64748B' }]}>{t('common.tabs.home')}</Text>
-        </View>
-
-        {/* Tab Profil */}
-        <Pressable style={styles.tabButton} onPress={() => router.push('/(app)/profile')}>
-          <Feather name="user" size={22} color="#64748B" />
-          <Text style={[styles.tabLabel, { color: '#64748B' }]}>{t('common.tabs.profile')}</Text>
-        </Pressable>
-      </View>
+      {/* Bottom Taskbar Dinamis (5 tab StartUp / 3 tab UMKM) */}
+      <MobileTabBar active="home" />
 
       {/* Modal Kalender Sederhana & Bersih (Pure Calendar Only) */}
       <Modal

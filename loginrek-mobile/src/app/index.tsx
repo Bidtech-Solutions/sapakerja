@@ -1,9 +1,9 @@
 import { useEffect, useState } from 'react';
 import { StyleSheet, View } from 'react-native';
-import { useObserve } from 'expo-observe';
 import { Redirect } from 'expo-router';
 
 import { setAccessToken } from '@/lib/api';
+import { useObserve } from '@/lib/observe';
 import { tokenStorage, userStore } from '@/lib/session';
 
 type Target = '/(app)/home' | '/(auth)/login' | null;
@@ -43,6 +43,6 @@ export default function Index() {
 const styles = StyleSheet.create({
   container: {
     flex: 1,
-    backgroundColor: '#033F39',
+    backgroundColor: '#0B7F78',
   },
 });

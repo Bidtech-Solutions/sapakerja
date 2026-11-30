@@ -30,12 +30,15 @@ if (!i18n.isInitialized) {
       id: { translation: id },
       en: { translation: en },
     },
-    lng: detectDeviceLanguage(),
-    fallbackLng: 'en',
+    lng: 'id',
+    fallbackLng: 'id',
     interpolation: { escapeValue: false },
     react: { useSuspense: false },
     initAsync: false,
   });
+} else {
+  i18n.addResourceBundle('id', 'translation', id, true, true);
+  i18n.addResourceBundle('en', 'translation', en, true, true);
 }
 
 export default i18n;

@@ -1,7 +1,3 @@
-import * as Application from 'expo-application';
-import Storage from 'expo-sqlite/kv-store';
-import * as Updates from 'expo-updates';
-
 /**
  * Pengecekan OTA saat aplikasi dibuka.
  *
@@ -13,6 +9,9 @@ import * as Updates from 'expo-updates';
  *
  * Penanda "build ini sudah pernah dibuka" disimpan di expo-sqlite/kv-store (bukan SecureStore,
  * karena Keychain iOS bisa bertahan setelah uninstall sehingga install ulang tidak terdeteksi).
+ *
+ * Modul native dimuat secara lazy agar tidak crash saat dijalankan di Expo Go / dev client
+ * yang tidak menyertakan ExpoApplication atau ExpoUpdates.
  */
 
 export type StartupUpdateResult = 'ready' | 'reloading';
@@ -41,12 +40,46 @@ function report(stage: string, error: unknown) {
   console.warn(`[startup-update] ${stage}:`, error);
 }
 
+function loadApplication(): typeof import('expo-application') | null {
+  try {
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    return require('expo-application') as typeof import('expo-application');
+  } catch {
+    return null;
+  }
+}
+
+function loadUpdates(): typeof import('expo-updates') | null {
+  try {
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    return require('expo-updates') as typeof import('expo-updates');
+  } catch {
+    return null;
+  }
+}
+
+function loadKvStore(): {
+  getItemSync: (key: string) => string | null;
+  setItemSync: (key: string, value: string) => void;
+} | null {
+  try {
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const mod = require('expo-sqlite/kv-store');
+    return mod?.default ?? mod ?? null;
+  } catch {
+    return null;
+  }
+}
+
 function currentBuild(): string {
-  return `${Application.nativeApplicationVersion}+${Application.nativeBuildVersion}`;
+  const Application = loadApplication();
+  return `${Application?.nativeApplicationVersion ?? 'dev'}+${Application?.nativeBuildVersion ?? '0'}`;
 }
 
 function startupUpdateEnabled(): boolean {
-  return !__DEV__ && Updates.isEnabled;
+  if (__DEV__) return false;
+  const Updates = loadUpdates();
+  return Boolean(Updates?.isEnabled);
 }
 
 /**
@@ -56,6 +89,8 @@ function startupUpdateEnabled(): boolean {
 export function isFirstRunOfBuild(): boolean {
   if (!startupUpdateEnabled()) return false;
   try {
+    const Storage = loadKvStore();
+    if (!Storage) return false;
     return Storage.getItemSync(FIRST_RUN_KEY) !== currentBuild();
   } catch (error) {
     report('baca penanda first-run', error);
@@ -65,7 +100,8 @@ export function isFirstRunOfBuild(): boolean {
 
 function markBuildSeen() {
   try {
-    Storage.setItemSync(FIRST_RUN_KEY, currentBuild());
+    const Storage = loadKvStore();
+    Storage?.setItemSync(FIRST_RUN_KEY, currentBuild());
   } catch (error) {
     report('simpan penanda first-run', error);
   }
@@ -73,6 +109,8 @@ function markBuildSeen() {
 
 export async function runStartupUpdate(): Promise<StartupUpdateResult> {
   if (!isFirstRunOfBuild()) return 'ready';
+  const Updates = loadUpdates();
+  if (!Updates) return 'ready';
 
   try {
     const check = await withTimeout(

@@ -68,7 +68,14 @@ export interface UserAccount {
   role: string;
   onTimeCount: number;
   lateCount: number;
-  todayCheckIn: { date?: string; time: string; isLate: boolean; photoUri?: string } | null;
+  todayCheckIn: {
+    date?: string;
+    companyId?: number | null;
+    time: string;
+    isLate: boolean;
+    status?: string;
+    photoUri?: string;
+  } | null;
   history: AttendanceRecord[];
   avatarUrl?: string;
 }
@@ -113,18 +120,20 @@ export const userStore = {
     timeFormatted: string,
     isLate: boolean,
     photoUri?: string,
+    companyId?: number | null,
   ): Promise<UserAccount | null> => {
     const user = await userStore.getCurrentUser();
     if (!user) return null;
 
     const status: 'Tepat Waktu' | 'Terlambat' = isLate ? 'Terlambat' : 'Tepat Waktu';
     const now = new Date();
+    const localDate = toLocalISODate(now);
 
     const newRecord: AttendanceRecord = {
       id: String(Date.now()),
       day: formatDayLabel(now, true),
       time: formatClockInLine(timeFormatted),
-      date: toLocalISODate(now),
+      date: localDate,
       clockIn: normalizeClockIn(timeFormatted),
       status,
       photoUri: photoUri && photoUri !== 'fallback' ? photoUri : undefined,
@@ -133,9 +142,11 @@ export const userStore = {
     const updatedUser: UserAccount = {
       ...user,
       todayCheckIn: {
-        date: new Date().toISOString().slice(0, 10),
+        date: localDate,
+        companyId: companyId ?? null,
         time: timeFormatted,
         isLate,
+        status,
         photoUri,
       },
       onTimeCount: !isLate ? user.onTimeCount + 1 : user.onTimeCount,
