@@ -2,10 +2,13 @@ package router_test
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"regexp"
+	"strings"
 	"testing"
 
 	"loginrek-backend/internal/config"
@@ -344,5 +347,375 @@ func TestAttendance_MyHistoryIsolation(t *testing.T) {
 	item := items[0].(map[string]any)
 	if item["userId"].(float64) != float64(staff.ID) {
 		t.Fatalf("userId pada riwayat harus milik staff (%d), dapat %v", staff.ID, item["userId"])
+	}
+}
+
+func TestCompanyLogo_UploadDeleteAndContextExposure(t *testing.T) {
+	e := newEnv(t)
+	ownerTok := e.login(t, adminEmail, adminPassword)
+	staffTok := e.login(t, staffEmail, staffPassword)
+
+	// 1x1 PNG valid (transparan) untuk pengujian konversi WebP & upload storage.
+	const tinyPNG = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+
+	code, out := e.do(t, "POST", "/api/v1/companies", ownerTok, map[string]any{
+		"name":    "PT Logo Test",
+		"slug":    "pt-logo-test",
+		"logoUrl": tinyPNG,
+	})
+	if code != 201 {
+		t.Fatalf("buat perusahaan dengan logo harus 201, dapat %d %v", code, out)
+	}
+	comp := out["data"].(map[string]any)
+	compID := uint(comp["id"].(float64))
+	initialLogo, _ := comp["logoUrl"].(string)
+	if initialLogo == "" || initialLogo == tinyPNG {
+		t.Fatalf("logoUrl harus disimpan sebagai path file, bukan kosong/base64 mentah: %q", initialLogo)
+	}
+
+	// GET /auth/context wajib mengekspose companyLogoUrl
+	code, ctxOut := e.do(t, "GET", "/api/v1/auth/context", ownerTok, nil)
+	if code != 200 {
+		t.Fatalf("auth/context harus 200, dapat %d", code)
+	}
+	ctxData := ctxOut["data"].(map[string]any)
+	memberships := ctxData["memberships"].([]any)
+	foundLogo := ""
+	for _, raw := range memberships {
+		m := raw.(map[string]any)
+		if uint(m["companyId"].(float64)) == compID {
+			foundLogo, _ = m["companyLogoUrl"].(string)
+		}
+	}
+	if foundLogo != initialLogo {
+		t.Fatalf("companyLogoUrl di /auth/context harus %q, dapat %q", initialLogo, foundLogo)
+	}
+
+	// Non-anggota tidak boleh upload logo (403)
+	if code, _ := e.do(t, "POST", "/api/v1/companies/"+itoa(compID)+"/logo", staffTok, map[string]any{"logo": tinyPNG}); code != 403 {
+		t.Fatalf("non-anggota upload logo harus 403, dapat %d", code)
+	}
+
+	// Upload logo invalid harus ditolak 400
+	if code, _ := e.do(t, "POST", "/api/v1/companies/"+itoa(compID)+"/logo", ownerTok, map[string]any{"logo": "not-an-image"}); code != 400 {
+		t.Fatalf("logo tidak valid harus 400, dapat %d", code)
+	}
+
+	// Upload logo baru via POST /companies/:id/logo -> 200
+	code, upOut := e.do(t, "POST", "/api/v1/companies/"+itoa(compID)+"/logo", ownerTok, map[string]any{"logo": tinyPNG})
+	if code != 200 {
+		t.Fatalf("upload logo valid harus 200, dapat %d %v", code, upOut)
+	}
+	upComp := upOut["data"].(map[string]any)
+	newLogo, _ := upComp["logoUrl"].(string)
+	if newLogo == "" {
+		t.Fatal("logoUrl setelah upload tidak boleh kosong")
+	}
+
+	// Hapus logo via DELETE /companies/:id/logo -> 200 & logoUrl nil
+	code, delOut := e.do(t, "DELETE", "/api/v1/companies/"+itoa(compID)+"/logo", ownerTok, nil)
+	if code != 200 {
+		t.Fatalf("hapus logo harus 200, dapat %d %v", code, delOut)
+	}
+	delComp := delOut["data"].(map[string]any)
+	if delComp["logoUrl"] != nil {
+		t.Fatalf("logoUrl setelah hapus harus nil, dapat %v", delComp["logoUrl"])
+	}
+}
+
+type capturedEmail struct {
+	to      string
+	subject string
+	body    string
+}
+
+type captureMailer struct {
+	emails []capturedEmail
+}
+
+func (m *captureMailer) Send(_ context.Context, to, subject, body string) error {
+	m.emails = append(m.emails, capturedEmail{to: to, subject: subject, body: body})
+	return nil
+}
+
+func TestInvitationLinkPreviewAndAutoAcceptOnRegister(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	cfg := testConfig(t)
+	cfg.AppWebURL = "https://sapakerja.test"
+	db := openDB(t, cfg)
+	cm := &captureMailer{}
+	e := &env{
+		cfg:    cfg,
+		db:     db,
+		engine: router.NewWithDeps(cfg, db, storage.NewStorageService(cfg), router.Deps{Mailer: cm}),
+	}
+
+	ownerTok := e.login(t, adminEmail, adminPassword)
+
+	// 1. Buat perusahaan sebagai Owner
+	code, compOut := e.do(t, "POST", "/api/v1/companies", ownerTok, map[string]any{
+		"name": "PT Undangan Jaya",
+		"slug": "undangan-jaya",
+	})
+	if code != 201 {
+		t.Fatalf("buat perusahaan harus 201, dapat %d %v", code, compOut)
+	}
+	compID := uint(compOut["data"].(map[string]any)["id"].(float64))
+
+	// 2. Buat tautan 24 jam -> wajib mengembalikan inviteUrl lengkap
+	code, linkOut := e.do(t, "POST", "/api/v1/companies/"+itoa(compID)+"/invitations/link", ownerTok, nil)
+	if code != 201 {
+		t.Fatalf("buat tautan undangan harus 201, dapat %d %v", code, linkOut)
+	}
+	linkData := linkOut["data"].(map[string]any)
+	linkTok, _ := linkData["token"].(string)
+	linkURL, _ := linkData["inviteUrl"].(string)
+	expectedLinkURL := "https://sapakerja.test/invite/" + linkTok
+	if linkTok == "" || linkURL != expectedLinkURL {
+		t.Fatalf("inviteUrl harus %q, dapat %q", expectedLinkURL, linkURL)
+	}
+
+	// 3. Preview tautan undangan secara publik (tanpa JWT)
+	code, prevOut := e.do(t, "GET", "/api/v1/invitations/preview/"+linkTok, "", nil)
+	if code != 200 {
+		t.Fatalf("preview tautan publik harus 200, dapat %d %v", code, prevOut)
+	}
+	prevData := prevOut["data"].(map[string]any)
+	if prevData["companyName"] != "PT Undangan Jaya" || prevData["type"] != "link" {
+		t.Fatalf("preview tautan tidak sesuai: %v", prevData)
+	}
+
+	// 4. Kirim undangan via email -> email wajib memuat URL link penuh
+	invitedEmail := "calon.karyawan@example.com"
+	code, emailInvOut := e.do(t, "POST", "/api/v1/companies/"+itoa(compID)+"/invitations/email", ownerTok, map[string]any{
+		"email": invitedEmail,
+	})
+	if code != 201 {
+		t.Fatalf("undang email harus 201, dapat %d %v", code, emailInvOut)
+	}
+	emailInvData := emailInvOut["data"].(map[string]any)
+	emailTok, _ := emailInvData["token"].(string)
+	emailURL, _ := emailInvData["inviteUrl"].(string)
+	if emailURL != "https://sapakerja.test/invite/"+emailTok {
+		t.Fatalf("email inviteUrl salah: %q", emailURL)
+	}
+	if len(cm.emails) == 0 || !strings.Contains(cm.emails[len(cm.emails)-1].body, emailURL) {
+		t.Fatalf("body email undangan harus mengandung link %q, dapat %+v", emailURL, cm.emails)
+	}
+
+	// 5. Preview undangan email (publik) mengembalikan invitedEmail
+	code, prevEmailOut := e.do(t, "GET", "/api/v1/invitations/preview/"+emailTok, "", nil)
+	if code != 200 {
+		t.Fatalf("preview undangan email harus 200, dapat %d %v", code, prevEmailOut)
+	}
+	if prevEmailOut["data"].(map[string]any)["invitedEmail"] != invitedEmail {
+		t.Fatalf("invitedEmail tidak cocok: %v", prevEmailOut)
+	}
+
+	// 6. User baru mendaftar sendiri dengan email terundang + verifikasi OTP -> otomatis bergabung (PRD 5.3)
+	code, regOut := e.do(t, "POST", "/api/v1/auth/register", "", map[string]any{
+		"fullName": "Calon Karyawan",
+		"email":    invitedEmail,
+		"password": "password123",
+	})
+	if code != 201 {
+		t.Fatalf("register harus 201, dapat %d %v", code, regOut)
+	}
+	otpBody := cm.emails[len(cm.emails)-1].body
+	otpMatch := regexp.MustCompile(`\b(\d{6})\b`).FindStringSubmatch(otpBody)
+	if len(otpMatch) < 2 {
+		t.Fatalf("OTP 6 digit tidak ditemukan di body email: %q", otpBody)
+	}
+
+	code, verOut := e.do(t, "POST", "/api/v1/auth/verify-email", "", map[string]any{
+		"email": invitedEmail,
+		"code":  otpMatch[1],
+	})
+	if code != 200 {
+		t.Fatalf("verify-email harus 200, dapat %d %v", code, verOut)
+	}
+	newUserTok := verOut["data"].(map[string]any)["token"].(string)
+
+	// Pastikan otomatis terdaftar di memberships (/auth/context)
+	code, ctxOut := e.do(t, "GET", "/api/v1/auth/context", newUserTok, nil)
+	if code != 200 {
+		t.Fatalf("auth/context user baru harus 200, dapat %d", code)
+	}
+	mems := ctxOut["data"].(map[string]any)["memberships"].([]any)
+	if len(mems) != 1 || uint(mems[0].(map[string]any)["companyId"].(float64)) != compID {
+		t.Fatalf("user baru harus otomatis tergabung ke companyId %d, dapat %v", compID, mems)
+	}
+
+	// 7. Bila user yang sama diarahkan ke POST /invitations/join/:emailTok -> 200 alreadyMember: true (idempoten)
+	code, joinAgainOut := e.do(t, "POST", "/api/v1/invitations/join/"+emailTok, newUserTok, nil)
+	if code != 200 || joinAgainOut["data"].(map[string]any)["alreadyMember"] != true {
+		t.Fatalf("re-join oleh user terundang harus 200 alreadyMember=true, dapat %d %v", code, joinAgainOut)
+	}
+
+	// 8. Preview undangan email yang sudah dipakai mengembalikan 409
+	if code, _ := e.do(t, "GET", "/api/v1/invitations/preview/"+emailTok, "", nil); code != 409 {
+		t.Fatalf("preview undangan email sudah terpakai harus 409, dapat %d", code)
+	}
+}
+
+func TestEmailInvitation_InAppNotificationListAcceptAndDecline(t *testing.T) {
+	e := newEnv(t)
+	ownerTok := e.login(t, adminEmail, adminPassword)
+	staffTok := e.login(t, staffEmail, staffPassword)
+
+	// 1. Owner buat perusahaan
+	code, compOut := e.do(t, "POST", "/api/v1/companies", ownerTok, map[string]any{
+		"name": "PT Notif Undangan",
+		"slug": "notif-undangan",
+	})
+	if code != 201 {
+		t.Fatalf("buat perusahaan harus 201, dapat %d %v", code, compOut)
+	}
+	compID := uint(compOut["data"].(map[string]any)["id"].(float64))
+
+	// 2. Owner undang staffEmail (user sudah punya akun) -> wajib buat InAppNotification + muncul di /invitations/my
+	code, invOut := e.do(t, "POST", "/api/v1/companies/"+itoa(compID)+"/invitations/email", ownerTok, map[string]any{
+		"email": staffEmail,
+	})
+	if code != 201 {
+		t.Fatalf("undang email harus 201, dapat %d %v", code, invOut)
+	}
+	tok1 := invOut["data"].(map[string]any)["token"].(string)
+
+	// Cek GET /notifications sebagai staffEmail
+	code, notifOut := e.do(t, "GET", "/api/v1/notifications", staffTok, nil)
+	if code != 200 {
+		t.Fatalf("GET /notifications harus 200, dapat %d", code)
+	}
+	notifs := notifOut["data"].([]any)
+	foundInviteNotif := false
+	for _, raw := range notifs {
+		n := raw.(map[string]any)
+		if n["type"] == domain.NotifTypeCompanyInvitation {
+			foundInviteNotif = true
+		}
+	}
+	if !foundInviteNotif {
+		t.Fatalf("undangan ke akun terdaftar harus membuat InAppNotification %q, dapat %v", domain.NotifTypeCompanyInvitation, notifs)
+	}
+
+	// Cek GET /invitations/my sebagai staffEmail
+	code, myInvOut := e.do(t, "GET", "/api/v1/invitations/my", staffTok, nil)
+	if code != 200 {
+		t.Fatalf("GET /invitations/my harus 200, dapat %d", code)
+	}
+	myInvs := myInvOut["data"].([]any)
+	if len(myInvs) != 1 || myInvs[0].(map[string]any)["companyName"] != "PT Notif Undangan" {
+		t.Fatalf("GET /invitations/my harus mengembalikan 1 undangan untuk PT Notif Undangan, dapat %v", myInvs)
+	}
+
+	// 3. Staff menolak undangan pertama -> hilang dari /invitations/my dan preview -> 410
+	if code, out := e.do(t, "POST", "/api/v1/invitations/decline/"+tok1, staffTok, nil); code != 200 {
+		t.Fatalf("decline undangan harus 200, dapat %d %v", code, out)
+	}
+	if code, _ := e.do(t, "GET", "/api/v1/invitations/preview/"+tok1, "", nil); code != 410 {
+		t.Fatalf("preview undangan yang ditolak harus 410, dapat %d", code)
+	}
+	code, myInvAfterDecline := e.do(t, "GET", "/api/v1/invitations/my", staffTok, nil)
+	if code != 200 || len(myInvAfterDecline["data"].([]any)) != 0 {
+		t.Fatalf("/invitations/my setelah decline harus kosong, dapat %v", myInvAfterDecline)
+	}
+
+	// 4. Owner undang ulang -> Staff terima undangan -> menjadi anggota aktif & hilang dari /invitations/my
+	code, inv2Out := e.do(t, "POST", "/api/v1/companies/"+itoa(compID)+"/invitations/email", ownerTok, map[string]any{
+		"email": staffEmail,
+	})
+	if code != 201 {
+		t.Fatalf("undang ulang harus 201, dapat %d", code)
+	}
+	tok2 := inv2Out["data"].(map[string]any)["token"].(string)
+
+	code, joinOut := e.do(t, "POST", "/api/v1/invitations/join/"+tok2, staffTok, nil)
+	if code != 200 {
+		t.Fatalf("terima undangan harus 200, dapat %d %v", code, joinOut)
+	}
+	code, myInvAfterJoin := e.do(t, "GET", "/api/v1/invitations/my", staffTok, nil)
+	if code != 200 || len(myInvAfterJoin["data"].([]any)) != 0 {
+		t.Fatalf("/invitations/my setelah join harus kosong, dapat %v", myInvAfterJoin)
+	}
+
+	// 5. Pastikan riwayat notifikasi undangan (ditolak & diterima) tetap tersimpan permanen di GET /notifications
+	code, finalNotifOut := e.do(t, "GET", "/api/v1/notifications", staffTok, nil)
+	if code != 200 {
+		t.Fatalf("GET /notifications akhir harus 200, dapat %d", code)
+	}
+	var hasDeclinedHistory, hasAcceptedHistory bool
+	for _, raw := range finalNotifOut["data"].([]any) {
+		n := raw.(map[string]any)
+		if n["type"] == domain.NotifTypeInvitationDeclined {
+			hasDeclinedHistory = true
+		}
+		if n["type"] == domain.NotifTypeInvitationAccepted {
+			hasAcceptedHistory = true
+		}
+	}
+	if !hasDeclinedHistory || !hasAcceptedHistory {
+		t.Fatalf("riwayat notifikasi harus menyimpan invitation_declined=%v dan invitation_accepted=%v, dapat %v", hasDeclinedHistory, hasAcceptedHistory, finalNotifOut)
+	}
+}
+
+func TestNotifications_IsolatedPerCompany(t *testing.T) {
+	e := newEnv(t)
+	ownerTok := e.login(t, adminEmail, adminPassword)
+	staffTok := e.login(t, staffEmail, staffPassword)
+
+	// Buat 2 perusahaan: PT Alpha dan PT Beta
+	code, compAOut := e.do(t, "POST", "/api/v1/companies", ownerTok, map[string]any{"name": "PT Alpha", "slug": "pt-alpha-notif"})
+	if code != 201 {
+		t.Fatalf("buat PT Alpha harus 201, dapat %d", code)
+	}
+	compAID := uint(compAOut["data"].(map[string]any)["id"].(float64))
+
+	code, compBOut := e.do(t, "POST", "/api/v1/companies", ownerTok, map[string]any{"name": "PT Beta", "slug": "pt-beta-notif"})
+	if code != 201 {
+		t.Fatalf("buat PT Beta harus 201, dapat %d", code)
+	}
+	compBID := uint(compBOut["data"].(map[string]any)["id"].(float64))
+
+	// Staff gabung ke kedua perusahaan lewat tautan undangan
+	_, linkA := e.do(t, "POST", "/api/v1/companies/"+itoa(compAID)+"/invitations/link", ownerTok, nil)
+	_, linkB := e.do(t, "POST", "/api/v1/companies/"+itoa(compBID)+"/invitations/link", ownerTok, nil)
+	if c, _ := e.do(t, "POST", "/api/v1/invitations/join/"+linkA["data"].(map[string]any)["token"].(string), staffTok, nil); c != 200 {
+		t.Fatalf("join PT Alpha harus 200, dapat %d", c)
+	}
+	if c, _ := e.do(t, "POST", "/api/v1/invitations/join/"+linkB["data"].(map[string]any)["token"].(string), staffTok, nil); c != 200 {
+		t.Fatalf("join PT Beta harus 200, dapat %d", c)
+	}
+
+	// Buat pengumuman berbeda di masing-masing perusahaan
+	if c, _ := e.do(t, "POST", "/api/v1/companies/"+itoa(compAID)+"/announcements", ownerTok, map[string]any{"title": "Info Khusus Alpha", "body": "Hanya untuk Alpha"}); c != 201 {
+		t.Fatalf("pengumuman Alpha harus 201, dapat %d", c)
+	}
+	if c, _ := e.do(t, "POST", "/api/v1/companies/"+itoa(compBID)+"/announcements", ownerTok, map[string]any{"title": "Info Khusus Beta", "body": "Hanya untuk Beta"}); c != 201 {
+		t.Fatalf("pengumuman Beta harus 201, dapat %d", c)
+	}
+
+	// Query notifikasi untuk PT Alpha -> hanya boleh memuat notifikasi Alpha, tidak boleh bocor Beta
+	code, notifA := e.do(t, "GET", "/api/v1/notifications?companyId="+itoa(compAID), staffTok, nil)
+	if code != 200 {
+		t.Fatalf("GET notifications Alpha harus 200, dapat %d", code)
+	}
+	sawAlpha := false
+	for _, raw := range notifA["data"].([]any) {
+		n := raw.(map[string]any)
+		if n["title"] == "Info Khusus Alpha" {
+			sawAlpha = true
+		}
+		if n["title"] == "Info Khusus Beta" || (n["companyId"] != nil && uint(n["companyId"].(float64)) == compBID) {
+			t.Fatalf("notifikasi PT Beta tidak boleh bocor ke filter PT Alpha: %v", n)
+		}
+	}
+	if !sawAlpha {
+		t.Fatalf("notifikasi PT Alpha harus memuat 'Info Khusus Alpha', dapat %v", notifA)
+	}
+
+	// Query notifikasi untuk perusahaan yang bukan anggotanya -> 403
+	if code, _ := e.do(t, "GET", "/api/v1/notifications?companyId=99999", staffTok, nil); code != 403 {
+		t.Fatalf("filter companyId bukan anggota harus 403, dapat %d", code)
 	}
 }

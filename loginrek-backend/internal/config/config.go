@@ -22,6 +22,7 @@ type Config struct {
 	SQLitePath  string
 	JWTSecret   string
 	CORSOrigins []string
+	AppWebURL   string
 
 	// Seeder awal (hanya dipakai saat tabel users masih kosong)
 	SeedAdminEmail       string
@@ -41,6 +42,22 @@ type Config struct {
 
 	// UpdatesDir: folder berkas update OTA (expo-updates) yang disajikan di /updates/*.
 	UpdatesDir string
+
+	// Mailer (SMTP opsional; mendukung prefix SMTP_* maupun MAIL_* gaya Laravel; kosong = LogMailer)
+	SMTPHost     string
+	SMTPPort     string
+	SMTPUser     string
+	SMTPPassword string
+	SMTPFrom     string
+	SMTPFromName string
+
+	// OAuth (Google & Apple Client IDs untuk verifikasi audience ID token)
+	GoogleClientIDs []string
+	AppleClientIDs  []string
+
+	// Xendit payment gateway (QRIS hosted checkout + webhook callback verification)
+	XenditSecretKey     string
+	XenditCallbackToken string
 }
 
 func LoadConfig() *Config {
@@ -75,6 +92,26 @@ func LoadConfig() *Config {
 	maxHeight := getEnvAsInt("IMAGE_MAX_HEIGHT", 720)
 	quality := float32(getEnvAsInt("IMAGE_WEBP_QUALITY", 80))
 
+	googleIDs := splitCSV(getEnv("GOOGLE_CLIENT_IDS", ""))
+	if len(googleIDs) == 0 {
+		for _, k := range []string{"EXPO_PUBLIC_GOOGLE_WEB_CLIENT_ID", "EXPO_PUBLIC_GOOGLE_IOS_CLIENT_ID"} {
+			if v := strings.TrimSpace(os.Getenv(k)); v != "" {
+				googleIDs = append(googleIDs, v)
+			}
+		}
+	}
+	appleIDs := splitCSV(getEnv("APPLE_CLIENT_IDS", "id.co.bidtech.loginrek"))
+
+	corsOrigins := splitCSV(getEnv("CORS_ORIGINS", "http://localhost:5173"))
+	appWebURL := strings.TrimRight(strings.TrimSpace(getFirstEnv("APP_WEB_URL", "NEXT_PUBLIC_SITE_URL", "")), "/")
+	if appWebURL == "" {
+		if len(corsOrigins) > 0 {
+			appWebURL = strings.TrimRight(corsOrigins[0], "/")
+		} else {
+			appWebURL = "http://localhost:5173"
+		}
+	}
+
 	return &Config{
 		Port:        port,
 		AppEnv:      appEnv,
@@ -87,7 +124,8 @@ func LoadConfig() *Config {
 		DBSSLMode:   dbSSL,
 		SQLitePath:  sqlitePath,
 		JWTSecret:   jwtSecret,
-		CORSOrigins: splitCSV(getEnv("CORS_ORIGINS", "http://localhost:5173")),
+		CORSOrigins: corsOrigins,
+		AppWebURL:   appWebURL,
 
 		SeedAdminEmail:       strings.ToLower(strings.TrimSpace(os.Getenv("SEED_ADMIN_EMAIL"))),
 		SeedAdminPassword:    os.Getenv("SEED_ADMIN_PASSWORD"),
@@ -103,6 +141,16 @@ func LoadConfig() *Config {
 		ImageMaxHeight:       maxHeight,
 		ImageQuality:         quality,
 		UpdatesDir:           getEnv("UPDATES_DIR", "/data/updates"),
+		SMTPHost:             getFirstEnv("SMTP_HOST", "MAIL_HOST", ""),
+		SMTPPort:             getFirstEnv("SMTP_PORT", "MAIL_PORT", "587"),
+		SMTPUser:             getFirstEnv("SMTP_USER", "MAIL_USERNAME", ""),
+		SMTPPassword:         getFirstEnv("SMTP_PASSWORD", "MAIL_PASSWORD", ""),
+		SMTPFrom:             getFirstEnv("SMTP_FROM", "MAIL_FROM_ADDRESS", "no-reply@sapakerja.com"),
+		SMTPFromName:         getFirstEnv("SMTP_FROM_NAME", "MAIL_FROM_NAME", "SapaKerja"),
+		GoogleClientIDs:      googleIDs,
+		AppleClientIDs:       appleIDs,
+		XenditSecretKey:      getEnv("XENDIT_SECRET_KEY", ""),
+		XenditCallbackToken:  getEnv("XENDIT_CALLBACK_TOKEN", ""),
 	}
 }
 
@@ -118,6 +166,16 @@ func splitCSV(v string) []string {
 
 func getEnv(key, defaultVal string) string {
 	if val := os.Getenv(key); val != "" {
+		return val
+	}
+	return defaultVal
+}
+
+func getFirstEnv(primary, fallback, defaultVal string) string {
+	if val := strings.TrimSpace(os.Getenv(primary)); val != "" {
+		return val
+	}
+	if val := strings.TrimSpace(os.Getenv(fallback)); val != "" {
 		return val
 	}
 	return defaultVal

@@ -45,11 +45,15 @@ func (h *AttendanceHandler) Today(c *gin.Context) {
 
 	todayDate, serverTime := getJakartaToday()
 
+	q := h.db.Where("user_id = ? AND date = ?", user.ID, todayDate)
+	if cidStr := strings.TrimSpace(c.Query("companyId")); cidStr != "" {
+		if cid, parseErr := strconv.ParseUint(cidStr, 10, 64); parseErr == nil && cid > 0 {
+			q = q.Where("company_id = ?", uint(cid))
+		}
+	}
+
 	var att domain.Attendance
-	err := h.db.
-		Where("user_id = ? AND date = ?", user.ID, todayDate).
-		Preload("User").
-		First(&att).Error
+	err := q.Preload("User").First(&att).Error
 
 	hasAttended := (err == nil)
 	var attResponse *domain.AttendanceItemResponse
@@ -99,6 +103,12 @@ func (h *AttendanceHandler) MyHistory(c *gin.Context) {
 		Where("user_id = ?", user.ID).
 		Preload("User").
 		Order("date desc, id desc")
+
+	if cidStr := strings.TrimSpace(c.Query("companyId")); cidStr != "" {
+		if cid, parseErr := strconv.ParseUint(cidStr, 10, 64); parseErr == nil && cid > 0 {
+			query = query.Where("company_id = ?", uint(cid))
+		}
+	}
 
 	if monthFilter != "" {
 		query = query.Where("date LIKE ?", monthFilter+"%")

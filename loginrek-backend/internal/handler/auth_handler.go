@@ -8,7 +8,9 @@ import (
 
 	"loginrek-backend/internal/config"
 	"loginrek-backend/internal/domain"
+	"loginrek-backend/internal/mailer"
 	"loginrek-backend/internal/middleware"
+	"loginrek-backend/internal/oauth"
 	"loginrek-backend/internal/storage"
 
 	"github.com/gin-gonic/gin"
@@ -20,10 +22,22 @@ type AuthHandler struct {
 	db      *gorm.DB
 	cfg     *config.Config
 	storage storage.StorageService
+	mailer  mailer.Sender
+	oauth   oauth.Verifier
 }
 
 func NewAuthHandler(db *gorm.DB, cfg *config.Config, storage storage.StorageService) *AuthHandler {
-	return &AuthHandler{db: db, cfg: cfg, storage: storage}
+	return NewAuthHandlerWithDeps(db, cfg, storage, mailer.NewSender(cfg), oauth.NewVerifier(cfg))
+}
+
+func NewAuthHandlerWithDeps(db *gorm.DB, cfg *config.Config, storage storage.StorageService, m mailer.Sender, v oauth.Verifier) *AuthHandler {
+	if m == nil {
+		m = mailer.NewSender(cfg)
+	}
+	if v == nil {
+		v = oauth.NewVerifier(cfg)
+	}
+	return &AuthHandler{db: db, cfg: cfg, storage: storage, mailer: m, oauth: v}
 }
 
 type LoginRequest struct {
@@ -68,7 +82,7 @@ func (h *AuthHandler) Login(c *gin.Context) {
 		return
 	}
 
-	token, err := middleware.GenerateToken(user.ID, user.Email, h.cfg.JWTSecret)
+	token, expiresAt, err := middleware.GenerateSessionToken(h.db, user.ID, user.Email, req.DeviceName, h.cfg.JWTSecret)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{
 			"message": "Gagal menghasilkan token autentikasi.",
@@ -80,7 +94,7 @@ func (h *AuthHandler) Login(c *gin.Context) {
 		"data": gin.H{
 			"token":     token,
 			"user":      user.ToResponse(),
-			"expiresAt": nil,
+			"expiresAt": expiresAt,
 		},
 	})
 }
@@ -97,7 +111,69 @@ func (h *AuthHandler) Me(c *gin.Context) {
 	})
 }
 
+// Context mengembalikan profil user, peran platform, dan daftar keanggotaan perusahaan aktif
+// untuk kebutuhan Company/Mode Switcher (PRD 4.3).
+func (h *AuthHandler) Context(c *gin.Context) {
+	val, exists := c.Get("currentUser")
+	if !exists {
+		c.JSON(http.StatusUnauthorized, gin.H{"errors": []gin.H{{"message": "Unauthorized"}}})
+		return
+	}
+	user := val.(domain.User)
+
+	var members []domain.CompanyMember
+	if err := h.db.
+		Where("user_id = ? AND left_at IS NULL", user.ID).
+		Preload("Company").
+		Preload("Company.Plan").
+		Order("joined_at asc, id asc").
+		Find(&members).Error; err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"message": "Gagal memuat daftar perusahaan."})
+		return
+	}
+
+	memberships := make([]domain.CompanyMembershipSummary, 0, len(members))
+	for _, m := range members {
+		if m.Company == nil || m.Company.DeletedAt.Valid {
+			continue
+		}
+		planCode, planName := "", ""
+		var modules []string
+		if m.Company.Plan != nil {
+			planCode = m.Company.Plan.Code
+			planName = m.Company.Plan.Name
+			modules = m.Company.Plan.Modules()
+		} else {
+			modules = []string{}
+		}
+		memberships = append(memberships, domain.CompanyMembershipSummary{
+			MemberID:       m.ID,
+			CompanyID:      m.CompanyID,
+			CompanyName:    m.Company.Name,
+			CompanySlug:    m.Company.Slug,
+			CompanyLogoURL: m.Company.LogoURL,
+			Role:           m.Role,
+			IsLocked:       m.IsLocked,
+			PlanCode:       planCode,
+			PlanName:       planName,
+			Modules:        modules,
+		})
+	}
+
+	c.JSON(http.StatusOK, gin.H{
+		"data": gin.H{
+			"user":        user.ToResponse(),
+			"memberships": memberships,
+		},
+	})
+}
+
 func (h *AuthHandler) Logout(c *gin.Context) {
+	if sidVal, exists := c.Get("sessionId"); exists {
+		if sid, ok := sidVal.(uint); ok && sid > 0 {
+			_ = middleware.RevokeSession(h.db, sid)
+		}
+	}
 	c.JSON(http.StatusOK, gin.H{
 		"message": "Logged out",
 	})

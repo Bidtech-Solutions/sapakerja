@@ -23,7 +23,7 @@ WORKDIR /app
 COPY --from=build /out/api /app/api
 # public/uploads = fallback penyimpanan foto saat RustFS tidak aktif dan tempat aset bawaan; di compose
 # production di-mount sebagai volume. tmp = lokasi SQLite hanya bila DB_DRIVER=sqlite.
-RUN mkdir -p public/uploads/attendances public/uploads/avatars tmp \
+RUN mkdir -p public/uploads/attendances public/uploads/avatars public/uploads/logos tmp \
  && chown -R app:app /app
 USER app
 

@@ -53,14 +53,38 @@ func InitDB(cfg *config.Config) (*gorm.DB, error) {
 		}
 	}
 
-	// Auto-Migrate skema tabel
+	// Auto-Migrate skema tabel (v1 + multi-tenant, auth, undangan, jadwal & libur nasional v2)
 	err = db.AutoMigrate(
 		&domain.User{},
+		&domain.UserIdentity{},
+		&domain.VerificationCode{},
+		&domain.Plan{},
+		&domain.Company{},
+		&domain.CompanyMember{},
+		&domain.CompanyInvitation{},
+		&domain.InAppNotification{},
+		&domain.Announcement{},
+		&domain.NationalHoliday{},
+		&domain.CompanyScheduleRule{},
+		&domain.CompanyScheduleOverride{},
+		&domain.LeaveRequest{},
+		&domain.PayrollTemplate{},
+		&domain.Payslip{},
+		&domain.PayslipItem{},
+		&domain.CompanyPlanHistory{},
+		&domain.Invoice{},
+		&domain.InvoiceLineItem{},
 		&domain.Attendance{},
 		&domain.AccessToken{},
+		&domain.AuditLog{},
 	)
 	if err != nil {
 		return nil, fmt.Errorf("gagal migrasi skema tabel: %w", err)
+	}
+
+	// Pastikan paket default (UMKM & StartUp) tersedia
+	if err := seedPlans(db); err != nil {
+		return nil, fmt.Errorf("gagal inisialisasi paket: %w", err)
 	}
 
 	// Jalankan seeder akun awal jika tabel masih kosong
@@ -149,12 +173,14 @@ func seedInitialData(db *gorm.DB, cfg *config.Config) error {
 	} else {
 		role, dept := "HR / Administrator", "Management"
 		if err := create(domain.User{
-			FullName:     "Administrator",
-			Email:        cfg.SeedAdminEmail,
-			Role:         &role,
-			Department:   &dept,
-			EmployeeType: "Karyawan",
-			IsAdmin:      true,
+			FullName:            "Administrator",
+			Email:               cfg.SeedAdminEmail,
+			Role:                &role,
+			Department:          &dept,
+			EmployeeType:        "Karyawan",
+			IsAdmin:             true,
+			PlatformRole:        domain.PlatformRoleSuperAdmin,
+			IsPrimarySuperAdmin: true,
 		}, cfg.SeedAdminPassword); err != nil {
 			return err
 		}
@@ -174,5 +200,37 @@ func seedInitialData(db *gorm.DB, cfg *config.Config) error {
 		}
 	}
 
+	return nil
+}
+
+// seedPlans memastikan paket default SapaKerja v2 (UMKM & StartUp) selalu ada secara idempoten.
+func seedPlans(db *gorm.DB) error {
+	defaults := []domain.Plan{
+		{
+			Code:             domain.PlanCodeUMKM,
+			Name:             "UMKM",
+			PricePerEmployee: 2000,
+			FreeQuota:        5,
+			ModulesCSV:       domain.ModuleEmployees + "," + domain.ModuleAttendance,
+			IsActive:         true,
+		},
+		{
+			Code:             domain.PlanCodeStartUp,
+			Name:             "StartUp",
+			PricePerEmployee: 5000,
+			FreeQuota:        5,
+			ModulesCSV:       domain.ModuleEmployees + "," + domain.ModuleAttendance + "," + domain.ModuleLeave + "," + domain.ModulePayroll,
+			IsActive:         true,
+		},
+	}
+
+	for _, plan := range defaults {
+		var existing domain.Plan
+		if err := db.Where("code = ?", plan.Code).First(&existing).Error; err != nil {
+			if err := db.Create(&plan).Error; err != nil {
+				return err
+			}
+		}
+	}
 	return nil
 }
